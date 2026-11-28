@@ -149,8 +149,8 @@ def _calibrate(spec: Spec, vis: dict, lang: dict, *, permutations: int, alpha: f
 
 
 def _llm_meta(model: str, root: Path, text_root: Path, text_variant: ac.Variant) -> dict | None:
-    """Model info for an LLM outside the modelset: intact cache entry first (its bpb is the
-    capability axis), then the same-hardware intact re-extraction, then the scored variant."""
+    """Model info (params, layers) for an LLM outside the modelset: intact cache entry first,
+    then the same-hardware intact re-extraction, then the scored variant."""
     candidates = [
         (root, ac.Variant(pool="avg", caption_idx=0)),
         (text_root, ac.Variant(pool="avg", caption_idx=0, transform="reext")),
@@ -187,8 +187,8 @@ def run(
     """Calibrate every cached LLM x ViT pair.
 
     `text_transform` scores a transformed text input (e.g. shuffled captions, cache key
-    `..._tf-<transform>`) read from `text_root` (default: `root`). Model info (params, bpb) still
-    comes from the intact cache entry, so capability readouts use the intact captions' bpb.
+    `..._tf-<transform>`) read from `text_root` (default: `root`). Model info (params, layers)
+    comes from the intact cache entry.
     """
     llms, lvms, info = available(modelset, root)
     if models == "reduced":

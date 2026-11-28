@@ -3,7 +3,7 @@
 # GPU pod. Launch detached:
 #   ssh root@<ip> -p <port> "cd /root/geometry-aware-prh && nohup bash infra/runpod/run_exp031.sh > /workspace/results/oddharak/exp-031.log 2>&1 < /dev/null &"
 #
-# Stages (STAGES, comma-separated): checks, extract, bpb, score, analyze, save.
+# Stages (STAGES, comma-separated): checks, extract, score, analyze, save.
 #  - checks:  layer 0 unchanged by a token shuffle; calibration reproduces one stored
 #             prh_val_calibrated pair. Either failure stops. Re-extracted intact bloomz-560m vs
 #             the cache is logged only: the cache came from another GPU and bf16 kernels differ
@@ -37,8 +37,7 @@ SCRATCH=/root/exp031
 TEXT_ROOT=$SCRATCH/activations
 TEXTS=$SCRATCH/texts.json  # captions, read once online so offline model runs need no dataset
 VOL_HUB=/workspace/.cache/huggingface/hub
-STAGES=${STAGES:-checks,extract,bpb,score,analyze,save}
-BPB_MODELS=${BPB_MODELS:-"bigscience/bloomz-560m bigscience/bloomz-1b1 bigscience/bloomz-1b7 bigscience/bloomz-3b bigscience/bloomz-7b1"}
+STAGES=${STAGES:-checks,extract,score,analyze,save}
 SEEDS=${SEEDS:-"0 1"}
 TRANSFORMS="reext"
 for seed in $SEEDS; do TRANSFORMS="$TRANSFORMS shufw$seed"; done
@@ -70,14 +69,6 @@ with_model() {
   fi
 }
 drop_model() { rm -rf "/root/hf-scratch/hub/models--${1//\//--}"; }
-# Intact bpb with every caption token scored, next to PRH's default (extract.py bpb).
-bpb() {
-  local flag="$SCRATCH/done/${1//\//__}_bpb"
-  [ -e "$flag" ] && return 0
-  with_model "$1" uv run --no-sync python "$X/extract.py" bpb --texts "$TEXTS" --model "$1" \
-    --out "$OUT" --batch-size 8
-  mkdir -p "$SCRATCH/done" && touch "$flag"
-}
 
 job() {
   set -e
@@ -112,12 +103,8 @@ job() {
         rm -rf "$SCRATCH/$tf/minhuh"  # upstream-format copy; the cache entry is kept
         mkdir -p "$SCRATCH/done" && touch "$done_flag"
       done
-      bpb "$model"
       drop_model "$model"
     done
-  fi
-  if has bpb; then  # PRH's LLMs whose tokenizer adds no BOS (from the volume's HF cache)
-    for model in $BPB_MODELS; do bpb "$model"; done
   fi
   if has score; then
     for tf in $TRANSFORMS; do

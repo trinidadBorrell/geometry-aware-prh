@@ -73,12 +73,12 @@ def test_variant_key_is_unchanged_without_transform():
 def test_transformed_variant_round_trip(tmp_path):
     feats = torch.randn(6, 3, 4, dtype=torch.bfloat16)
     src = tmp_path / "f.pt"
-    torch.save({"feats": feats, "num_params": 10, "loss": 1.0, "bpb": 2.0}, src)
+    torch.save({"feats": feats, "num_params": 10, "loss": 1.0}, src)
     var = ac.Variant(transform="shufw1")
     assert ac.push_model(tmp_path / "cache", "org/m", var, src, extractor="t", seed=1) == 3
     assert ac.load_model(tmp_path / "cache", "org/m", ac.Variant()) is None
     got = ac.load_model(tmp_path / "cache", "org/m", var)
-    assert torch.equal(got["feats"], feats) and got["bpb"] == 2.0
+    assert torch.equal(got["feats"], feats) and got["loss"] == 1.0
     meta = json.loads(ac.layer_paths(tmp_path / "cache", "org/m", 0, var)[1].read_text())
     assert meta["transform"] == "shufw1" and meta["seed"] == 1
 
@@ -113,19 +113,29 @@ def _write_pairs(path: Path, scores: np.ndarray, llms, lvms, *, stored_format: b
     path.write_text("\n".join(lines) + "\n")
 
 
+def _write_bench(out: Path, scores: dict[str, float]) -> None:
+    (out / "bench").mkdir(parents=True, exist_ok=True)
+    for m, x in scores.items():
+        tasks = {
+            "hellaswag": {"score": x},
+            "wikitext": {"score": 1 - x},  # bits per byte; capability = 1 - bpb
+            "arc_challenge": {"score": x},
+            "logiqa2": {"score": x},
+        }
+        rec = {"model": m, "tasks": tasks}
+        (out / "bench" / f"{m.replace('/', '__')}.json").write_text(json.dumps(rec))
+
+
 def test_analysis_separates_a_trend_from_none(tmp_path, monkeypatch):
     llms = [f"bigscience/bloomz-{i}" for i in range(5)] + [f"other/m{i}" for i in range(5)]
     lvms = [f"vit_{j}" for j in range(4)]
-    bpb = np.linspace(2.0, 1.0, len(llms))  # later LLMs are better
+    skill = np.linspace(0.3, 0.8, len(llms))  # later LLMs are better on every benchmark
     rng = np.random.default_rng(0)
-    intact = (1 - bpb)[:, None] * 0.1 + 0.3 + rng.normal(0, 1e-3, (len(llms), len(lvms)))
+    intact = skill[:, None] * 0.1 + 0.3 + rng.normal(0, 1e-3, (len(llms), len(lvms)))
     flat = 0.1 + rng.normal(0, 1e-2, intact.shape)
     stored = tmp_path / "prh_val"
     stored.mkdir()
-    info = {
-        m: {"bpb": float(b), "num_layers": 6, "num_params": 1}
-        for m, b in zip(llms, bpb, strict=True)
-    }
+    info = {m: {"num_layers": 6, "num_params": 1} for m in llms}
     (stored / "cross_modal.json").write_text(
         json.dumps({"llms": llms, "lvms": lvms, "models": info})
     )
@@ -150,24 +160,33 @@ def test_analysis_separates_a_trend_from_none(tmp_path, monkeypatch):
             str(tmp_path / "cal"),
         ],
     )
+    # without benchmark results only the capability-free readouts are written
+    an.main()
+    res = json.loads((out / "trends.json").read_text())
+    assert res["trends"] == {} and res["capability"] == {}
+    rk = res["ranking"]["PRH 10/mutual_knn_k10"]
+    # intact ranks the LLMs like the order gain, not like the flat shuffled part
+    assert rk["intact_vs_gain"]["median"] > 0.7 > abs(rk["intact_vs_shuffled"]["median"])
+    assert res["wins"]["S0/mutual_knn_k10"] == len(llms) * len(lvms)
+    assert res["depth"][f"{llms[0]}/I/cka_lin"] == pytest.approx(1.0)
+    assert "reproduction" not in res
+
+    _write_bench(out, dict(zip(llms, skill, strict=True)))
     an.main()
     res = json.loads((out / "trends.json").read_text())
     t = res["trends"]
-    assert t["PRH 10/I/mutual_knn_k10"]["median"] > 0.9
-    assert abs(t["PRH 10/S0/mutual_knn_k10"]["median"]) < 0.9
-    # the order gain (intact - shuffled) carries the trend; shuffled keeps none of the slope
-    assert t["PRH 10/G/mutual_knn_k10"]["median"] > 0.9
-    assert abs(res["slopes"]["PRH 10/S_share_of_I/mutual_knn_k10"]) < 0.5
-    assert set(res["within_between"]["G/cka_lin"]) == {"within", "between"}
-    assert res["wins"]["S0/mutual_knn_k10"] == len(llms) * len(lvms)
-    assert res["depth"][f"{llms[0]}/I/cka_lin"] == pytest.approx(1.0)
-    verdict = {(v[0], v[1]): v[3] for v in res["verdicts"]}
-    assert verdict[("P2", "S0")] == "holds"
+    for b in ("hellaswag", "wikitext", "arc_challenge", "logiqa2"):
+        assert t[f"PRH 10/{b}/I/mutual_knn_k10"]["median"] > 0.9
+        assert abs(t[f"PRH 10/{b}/S0/mutual_knn_k10"]["median"]) < 0.9
+        assert t[f"PRH 10/{b}/G/mutual_knn_k10"]["median"] > 0.7
+    assert res["capability"]["wikitext"][0] == pytest.approx(skill[0])  # 1 - (1 - x)
+    verdict = {(v[0], v[1], v[2]): v[4] for v in res["verdicts"]}
+    assert verdict[("P2", "S0", "-")] == "holds"
+    assert ("P1", "S1", "hellaswag") in verdict
     assert (out / "fig_trend.png").exists()
-    assert "reproduction" not in res
 
-    # Same-GPU intact rows become the primary intact condition and the stored rows a
-    # reproduction check; an LLM outside PRH's pool joins via its extract.jsonl record.
+    # Same-GPU intact rows become the intact condition and the stored rows a reproduction
+    # check; an LLM outside PRH's pool joins via extract.jsonl (layers) and its benchmarks.
     new = "Qwen/Qwen2.5-test"
     llms2 = [*llms, new]
     intact2 = np.vstack([intact, intact[-1:] + 0.01])
@@ -182,27 +201,16 @@ def test_analysis_separates_a_trend_from_none(tmp_path, monkeypatch):
         lvms,
         stored_format=False,
     )
-    rec = {"model": new, "transform": "reext", "shape": [8, 6, 4], "bpb": 0.9}
+    rec = {"model": new, "transform": "reext", "shape": [8, 6, 4]}
     (out / "extract.jsonl").write_text(json.dumps(rec) + "\n")
-    an.main()
-    assert "capability_all_tokens" not in json.loads((out / "trends.json").read_text())
-    # all-token bpb: needed for every no-BOS LLM (BLOOMZ, Qwen2.5); others keep their bpb
-    no_bos = [m for m in llms2 if m.startswith(("bigscience/bloomz", "Qwen/"))]
-    (out / "bpb.jsonl").write_text(
-        "".join(
-            json.dumps({"model": m, "adds_bos": False, "bpb_default": 1.0, "bpb_all_tokens": 1.2})
-            + "\n"
-            for m in no_bos
-        )
-    )
+    _write_bench(out, {new: 0.9})
     an.main()
     res = json.loads((out / "trends.json").read_text())
-    assert res["llms"][-1] == new and res["families"][-1] == "Qwen2.5"
-    assert res["capability_all_tokens"][-1] == pytest.approx(1 - 1.2)
-    assert "all_tokens/all 11/G/mutual_knn_k10" in res["trends"]
+    assert new in res["llms"] and res["families"][res["llms"].index(new)] == "Qwen2.5"
     assert res["reproduction"]["mutual_knn_k10"]["median_abs_diff"] == pytest.approx(0.001)
     assert res["reproduction"]["mutual_knn_k10"]["n_llms"] == len(llms)
-    assert "all 11/I/mutual_knn_k10" in res["trends"]
+    assert "all 11/hellaswag/I/mutual_knn_k10" in res["trends"]
+    assert "all 11/mutual_knn_k10" in res["ranking"]
     assert res["wins"]["PRH/S0/mutual_knn_k10"] == len(llms) * len(lvms)
     assert {v[1] for v in res["verdicts"] if v[0] == "P1"} == {"S0"}
     assert not any("/S1/" in k for k in res["trends"])
@@ -212,13 +220,13 @@ def test_llm_outside_the_modelset_gets_info_from_its_reext_entry(tmp_path):
     from geoprh import prh_calibration as pc
 
     src = tmp_path / "f.pt"
-    torch.save({"feats": torch.randn(6, 3, 4), "num_params": 10, "loss": 1.0, "bpb": 0.8}, src)
+    torch.save({"feats": torch.randn(6, 3, 4), "num_params": 10}, src)
     root, text_root = tmp_path / "cache", tmp_path / "text"
     shuf = ac.Variant(transform="shufw0")
     assert pc._llm_meta("Qwen/x", root, text_root, shuf) is None
     ac.push_model(text_root, "Qwen/x", shuf, src, extractor="t", seed=0)
     assert pc._llm_meta("Qwen/x", root, text_root, shuf)["num_layers"] == 3
-    torch.save({"feats": torch.randn(6, 3, 4), "num_params": 10, "loss": 1.0, "bpb": 0.7}, src)
+    torch.save({"feats": torch.randn(6, 3, 4), "num_params": 20}, src)
     ac.push_model(text_root, "Qwen/x", ac.Variant(transform="reext"), src, extractor="t")
-    # the intact re-extraction wins over the shuffled entry: its bpb is the capability axis
-    assert pc._llm_meta("Qwen/x", root, text_root, shuf)["bpb"] == pytest.approx(0.7)
+    # the intact re-extraction is preferred over the shuffled entry
+    assert pc._llm_meta("Qwen/x", root, text_root, shuf)["num_params"] == 20

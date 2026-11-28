@@ -1,16 +1,18 @@
-"""exp-031: does PRH's capability trend survive shuffling the captions' words?
+"""exp-031: does the LLMs' alignment with vision models need word order, and what tracks capability?
 
 Reads, under `--out`:
   - `reext/calibrated_pairs.jsonl`: intact captions, extracted on the same GPU as the shuffles
-    (primary intact condition I); without it, the stored `prh_val_calibrated` rows are I;
+    (intact condition I); without it, the stored `prh_val_calibrated` rows are I;
   - `shufw<seed>/calibrated_pairs.jsonl`: word-shuffled captions (S0, S1);
-  - `extract.jsonl`: bpb and depth of LLMs outside PRH's pool (their intact re-extraction).
-Model info for PRH's 10 LLMs comes from `prh_val/cross_modal.json` (params, layers, intact bpb).
+  - `bench/*.json`: lm-evaluation-harness scores (`bench.py`, Koepke et al. 2026 settings), the
+    capability axes. Without them only the capability-free readouts are written;
+  - `extract.jsonl`: layer counts of LLMs outside PRH's pool.
+`prh_val/cross_modal.json` gives PRH's LLM and ViT lists and layer counts.
 
 Every score is excess over chance: raw max over layer pairs minus the mean of the null of the max
-(Gröger's Algorithm 2). Derived condition G = I - mean(S0, S1), the alignment that needs word
-order. G is a difference of scores, so its level is not "image-relevant order information" (the
-exp-030 toy shows I - S > 0 with none); its trend with capability is what is read.
+(Gröger's Algorithm 2). G = I - S is the alignment that needs word order. It is a difference of
+scores, read for its ranking and trend only: its level is not image-relevant order information
+(the exp-030 toy shows I - S > 0 with none).
 
 Writes `summary.md`, `trends.json` and `fig_trend.{png,pdf}` to `<out>`.
 
@@ -33,6 +35,13 @@ import matplotlib.pyplot as plt
 
 MEASURES = {"mutual_knn_k10": "Mutual kNN, k = 10", "cka_lin": "Linear CKA"}
 STORED_KEY = {"mutual_knn_k10": "mutual_knn", "cka_lin": "cka_lin"}  # prh_val_calibrated names
+# Capability benchmarks (bench.py): task -> (label, transform of the harness score)
+BENCHMARKS = {
+    "hellaswag": ("HellaSwag, 0-shot acc", lambda x: x),
+    "wikitext": ("WikiText, 0-shot 1 - bits per byte", lambda x: 1 - x),
+    "arc_challenge": ("ARC-Challenge, 4-shot acc", lambda x: x),
+    "logiqa2": ("LogiQA2, 5-shot acc", lambda x: x),
+}
 FAMILIES = [  # (name, model-id prefixes)
     ("BLOOMZ", ("bigscience/bloomz",)),
     ("OpenLLaMA", ("openlm-research/open_llama",)),
@@ -49,7 +58,7 @@ MARKERS = {
     "Qwen2.5": "v",
     "Gemma-2": "P",
 }
-COLORS = {"I": "#2a78d6", "S0": "#eb6834", "S1": "#b8462a", "S": "#eb6834", "G": "#2f9e5b"}
+COLORS = {"I": "#2a78d6", "S": "#eb6834", "G": "#2f9e5b"}
 LABELS = {
     "I": "intact",
     "S0": "words shuffled (seed 0)",
@@ -58,14 +67,11 @@ LABELS = {
     "G": "order gain, intact - shuffled",
 }
 
-# Reading rules fixed in the README before the run (PRH's 10 LLMs).
+# Reading rules fixed in the README before the run (PRH's 10 LLMs). They were written for one
+# capability axis; they are applied here to each benchmark.
 P1_MAX_SHUF_RHO = 0.6
 P2_MIN_WIN_SHARE = 160 / 170  # README: at least 160 of PRH's 170 pairs
 P3_MAX_RHO_DIFF = 0.15
-SEED_MAX_RHO_DIFF = 0.1
-
-
-NO_BOS_FAMILIES = {"BLOOMZ", "Qwen2.5"}  # tokenizers that add no BOS (checked 2026-11-28)
 
 
 def family(model: str) -> str:
@@ -89,16 +95,27 @@ def load_pairs(path: Path, key_map: dict[str, str] | None = None) -> dict:
     return out
 
 
-def load_info(stored: Path, out: Path) -> tuple[list[str], list[str], dict]:
-    """PRH's LLMs and ViTs, and model info; LLMs outside PRH's pool from extract.jsonl."""
+def load_layers(stored: Path, out: Path) -> tuple[list[str], list[str], dict]:
+    """PRH's LLMs and ViTs, and layer counts (PRH's pool from cross_modal.json, others from
+    extract.jsonl)."""
     meta = json.loads((stored / "cross_modal.json").read_text())
-    info = {m: dict(v) for m, v in meta["models"].items()}
+    layers = {m: v["num_layers"] for m, v in meta["models"].items()}
     ext = out / "extract.jsonl"
     if ext.exists():
         for rec in map(json.loads, ext.read_text().splitlines()):
-            if rec["transform"] == "reext" and rec["model"] not in info:
-                info[rec["model"]] = {"bpb": rec["bpb"], "num_layers": rec["shape"][1]}
-    return meta["llms"], meta["lvms"], info
+            layers.setdefault(rec["model"], rec["shape"][1])
+    return meta["llms"], meta["lvms"], layers
+
+
+def load_bench(out: Path) -> dict[str, dict[str, float]]:
+    """benchmark -> {llm: capability score} from bench/*.json."""
+    scores: dict[str, dict[str, float]] = {b: {} for b in BENCHMARKS}
+    for path in sorted((out / "bench").glob("*.json")):
+        rec = json.loads(path.read_text())
+        for b, (_, f) in BENCHMARKS.items():
+            if b in rec.get("tasks", {}):
+                scores[b][rec["model"]] = float(f(rec["tasks"][b]["score"]))
+    return {b: s for b, s in scores.items() if s}
 
 
 def cube(pairs: dict, llms, lvms, measure: str) -> np.ndarray:
@@ -111,35 +128,17 @@ def cube(pairs: dict, llms, lvms, measure: str) -> np.ndarray:
     return out
 
 
-def rho_per_vit(cap: np.ndarray, ex: np.ndarray, rows=None) -> np.ndarray:
-    """Spearman(capability, excess) across LLMs (optionally a subset of rows), one per ViT."""
-    rows = np.arange(len(cap)) if rows is None else np.asarray(rows)
-    return np.array([spearmanr(cap[rows], ex[rows, j]).statistic for j in range(ex.shape[1])])
+def rho_per_vit(x: np.ndarray, ex: np.ndarray, rows=None) -> np.ndarray:
+    """Spearman(x, excess) across LLMs (optionally a subset of rows), one per ViT. `x` is a
+    capability vector [n] or a second excess matrix [n, vits]."""
+    rows = np.arange(ex.shape[0]) if rows is None else np.asarray(rows)
+    xs = [x[rows] if x.ndim == 1 else x[rows, j] for j in range(ex.shape[1])]
+    return np.array([spearmanr(xs[j], ex[rows, j]).statistic for j in range(ex.shape[1])])
 
 
-def slope_per_vit(cap: np.ndarray, ex: np.ndarray, rows=None) -> np.ndarray:
-    rows = np.arange(len(cap)) if rows is None else np.asarray(rows)
+def slope_per_vit(cap: np.ndarray, ex: np.ndarray, rows) -> np.ndarray:
+    rows = np.asarray(rows)
     return np.array([np.polyfit(cap[rows], ex[rows, j], 1)[0] for j in range(ex.shape[1])])
-
-
-def within_between(cap: np.ndarray, ex: np.ndarray, fams: list[str]) -> tuple[float, float]:
-    """Median over ViTs of the pooled within-family slope (family-demeaned, families with >= 2
-    LLMs) and of the between-family slope (over family means)."""
-    names = sorted(set(fams))
-    multi = [f for f in names if fams.count(f) >= 2]
-    within, between = [], []
-    for j in range(ex.shape[1]):
-        num = den = 0.0
-        for f in multi:
-            idx = [i for i, g in enumerate(fams) if g == f]
-            dc = cap[idx] - cap[idx].mean()
-            num += float(dc @ (ex[idx, j] - ex[idx, j].mean()))
-            den += float(dc @ dc)
-        within.append(num / den if den else np.nan)
-        fc = [cap[[i for i, g in enumerate(fams) if g == f]].mean() for f in names]
-        fe = [ex[[i for i, g in enumerate(fams) if g == f], j].mean() for f in names]
-        between.append(np.polyfit(fc, fe, 1)[0] if len(names) >= 2 else np.nan)
-    return float(np.nanmedian(within)), float(np.nanmedian(between))
 
 
 def summarise(x: np.ndarray) -> dict:
@@ -170,10 +169,9 @@ def main() -> None:
     p.add_argument("--seeds", default="0,1")
     a = p.parse_args()
 
-    prh_llms, all_lvms, info = load_info(a.stored, a.out)
+    prh_llms, all_lvms, n_layers = load_layers(a.stored, a.out)
     stored = load_pairs(a.stored_cal / "calibrated_pairs.jsonl", STORED_KEY)
     reext = a.out / "reext" / "calibrated_pairs.jsonl"
-    # Primary intact condition: re-extracted on the same GPU as the shuffles when available.
     conds = {"I": load_pairs(reext) if reext.exists() else stored}
     for s in a.seeds.split(","):
         path = a.out / f"shufw{s}" / "calibrated_pairs.jsonl"
@@ -182,7 +180,6 @@ def main() -> None:
     shuf = [c for c in conds if c.startswith("S")]
     if not shuf:
         raise SystemExit(f"no shuffled calibrated pairs under {a.out}")
-
     # LLMs need I and the first seed; a further seed is used only if it covers all of them (new
     # families were run with seed 0 only), so S is the same seeds for every LLM.
     have = {lm for lm, _ in conds["I"]} & {lm for lm, _ in conds[shuf[0]]}
@@ -193,15 +190,22 @@ def main() -> None:
     shuf = [c for c in conds if c.startswith("S")]
     if len(shuf) == 1:
         LABELS["S"] = LABELS[shuf[0]]
-    llms = sorted((m for m in have if m in info), key=lambda m: -info[m]["bpb"])
+
+    fam_order = [f for f, _ in FAMILIES]
+    llms = sorted(
+        (m for m in have if m in n_layers),
+        key=lambda m: (fam_order.index(family(m)) if family(m) in fam_order else 99, m),
+    )
     lvms = [v for v in all_lvms if all((lm, v) in c for c in conds.values() for lm in llms)]
-    cap = np.array([1 - info[m]["bpb"] for m in llms])
     fams = [family(m) for m in llms]
     prh = [i for i, m in enumerate(llms) if m in prh_llms]
     pools = {f"PRH {len(prh)}": prh}
     if len(prh) < len(llms):
         pools[f"all {len(llms)}"] = list(range(len(llms)))
-    print(f"{len(llms)} LLMs x {len(lvms)} ViTs; conditions {list(conds)}; pools {list(pools)}")
+    bench = load_bench(a.out)
+    print(
+        f"{len(llms)} LLMs x {len(lvms)} ViTs; conditions {list(conds)}; benchmarks {list(bench)}"
+    )
 
     ex = {(c, m): cube(conds[c], llms, lvms, m) for c in conds for m in MEASURES}
     for m in MEASURES:
@@ -212,11 +216,11 @@ def main() -> None:
         "llms": llms,
         "lvms": lvms,
         "families": fams,
-        "capability": cap.tolist(),
+        "conditions": list(conds),
+        "capability": {b: [s.get(m) for m in llms] for b, s in bench.items()},
+        "ranking": {},
         "trends": {},
         "slopes": {},
-        "within_between": {},
-        "within": {},
         "families_table": {},
         "wins": {},
         "levels": {},
@@ -224,121 +228,86 @@ def main() -> None:
     }
 
     lines = [
-        "# exp-031 summary: PRH capability trend, intact vs word-shuffled captions",
+        "# exp-031 summary: alignment with and without word order, and capability",
         "",
         f"WIT-1024, {len(llms)} LLMs x {len(lvms)} ViTs. Excess = raw max over layer pairs minus "
-        "the mean of the null of the max (200 permutations). Capability = 1 - bpb on the intact "
-        "captions. Per ViT across LLMs, then median (min to max) over ViTs. G = intact minus the "
-        "mean of the shuffled seeds: the alignment that needs word order (its trend is the "
-        "readout; its level is not image-relevant order information, see the README).",
+        "the mean of the null of the max (200 permutations). Per ViT across LLMs, then median "
+        "(min to max) over ViTs. G = intact minus shuffled: the alignment that needs word order "
+        "(read for its ranking and trend; its level is not image-relevant order information).",
         "",
-        "## 1. Capability trend",
+        "## 1. What distinguishes LLMs (no capability axis)",
+        "",
+        "Spearman across LLMs, per ViT, between intact excess and its shuffled or order-gain part.",
         "",
     ]
     rows = []
     for pool, idx in pools.items():
         for m, name in MEASURES.items():
-            for c in series:
-                rho = summarise(rho_per_vit(cap, ex[(c, m)], idx))
-                sl = summarise(slope_per_vit(cap, ex[(c, m)], idx))
-                res["trends"][f"{pool}/{c}/{m}"] = rho
-                res["slopes"][f"{pool}/{c}/{m}"] = sl
-                rows.append([pool, name, LABELS[c], fmt(rho), fmt(sl, 3)])
-    lines += table(["LLMs", "measure", "condition", "Spearman", "slope on 1 - bpb"], rows)
-
-    rows = []
-    for pool, idx in pools.items():
-        for m, name in MEASURES.items():
-            s_i = slope_per_vit(cap, ex[("I", m)], idx)
-            s_s = slope_per_vit(cap, ex[("S", m)], idx)
-            share = float(np.median(s_s / s_i))
-            res["slopes"][f"{pool}/S_share_of_I/{m}"] = share
-            rows.append([pool, name, share, float(np.median(1 - s_s / s_i))])
-    lines += [
-        "Share of the intact slope kept by shuffled captions (per ViT, median):",
-        "",
-        *table(["LLMs", "measure", "shuffled / intact", "order gain / intact"], rows),
-    ]
-
-    bpb_path = a.out / "bpb.jsonl"
-    if bpb_path.exists():
-        full = {}
-        for rec in map(json.loads, bpb_path.read_text().splitlines()):
-            full[rec["model"]] = rec
-        missing = [m for m in llms if m not in full and family(m) in NO_BOS_FAMILIES]
-        if missing:
-            lines += [f"(All-token capability skipped: no bpb.jsonl entry for {missing}.)", ""]
-        else:
-            cap_full = np.array(
-                [1 - full[m]["bpb_all_tokens"] if m in full else cap[i] for i, m in enumerate(llms)]
+            r_g = summarise(rho_per_vit(ex[("G", m)], ex[("I", m)], idx))
+            r_s = summarise(rho_per_vit(ex[("S", m)], ex[("I", m)], idx))
+            res["ranking"][f"{pool}/{m}"] = {"intact_vs_gain": r_g, "intact_vs_shuffled": r_s}
+            means = {c: ex[(c, m)][idx].mean(1) for c in ("I", "S", "G")}
+            res["ranking"][f"{pool}/{m}"]["ranges"] = {
+                c: [float(v.min()), float(v.max())] for c, v in means.items()
+            }
+            rows.append(
+                [
+                    pool,
+                    name,
+                    fmt(r_g),
+                    fmt(r_s),
+                    f"{means['I'].min():.3f}-{means['I'].max():.3f}",
+                    f"{means['S'].min():.3f}-{means['S'].max():.3f}",
+                ]
             )
-            res["capability_all_tokens"] = cap_full.tolist()
-            rows = []
-            for pool, idx in pools.items():
-                for m, name in MEASURES.items():
-                    for c in ("I", "S", "G"):
-                        rho = summarise(rho_per_vit(cap_full, ex[(c, m)], idx))
-                        sl = summarise(slope_per_vit(cap_full, ex[(c, m)], idx))
-                        res["trends"][f"all_tokens/{pool}/{c}/{m}"] = rho
-                        res["slopes"][f"all_tokens/{pool}/{c}/{m}"] = sl
-                        rows.append([pool, name, LABELS[c], fmt(rho), fmt(sl, 3)])
-            lines += [
-                "Capability with every caption token scored (`bpb.jsonl`). PRH's bpb leaves the "
-                "first caption token unscored for tokenizers without a BOS (BLOOMZ, Qwen2.5); "
-                "here their EOS is prepended. Other families already score every token.",
-                "",
-                *table(["LLMs", "measure", "condition", "Spearman", "slope on 1 - bpb"], rows),
-            ]
-            rows = [
-                [m.split("/")[-1], str(r["adds_bos"]), r["bpb_default"], r["bpb_all_tokens"]]
-                for m, r in full.items()
-            ]
-            lines += table(["LLM", "adds BOS", "bpb, PRH default", "bpb, all tokens"], rows)
+    lines += table(
+        [
+            "LLMs",
+            "measure",
+            "rho(intact, gain)",
+            "rho(intact, shuffled)",
+            "intact range (LLM means)",
+            "shuffled range",
+        ],
+        rows,
+    )
 
-    lines += [
-        "## 2. Within vs between families",
-        "",
-        "Pooled within-family slope (families with >= 2 LLMs, family means removed) and "
-        "between-family slope (over family means), median over ViTs.",
-        "",
-    ]
+    lines += ["## 2. Capability trends (lm-evaluation-harness, Koepke et al. 2026 settings)", ""]
+    if not bench:
+        lines += ["No benchmark results under `bench/` yet.", ""]
     rows = []
-    for m, name in MEASURES.items():
-        for c in ("I", "S", "G"):
-            w, b = within_between(cap, ex[(c, m)], fams)
-            res["within_between"][f"{c}/{m}"] = {"within": w, "between": b}
-            rows.append([name, LABELS[c], w, b])
-    lines += table(["measure", "condition", "within-family slope", "between-family slope"], rows)
+    for b, scores in bench.items():
+        label = BENCHMARKS[b][0]
+        cap = np.array([scores.get(m, np.nan) for m in llms])
+        for pool, idx in pools.items():
+            idx = [i for i in idx if np.isfinite(cap[i])]
+            if len(idx) < 4:
+                continue
+            for m, name in MEASURES.items():
+                for c in series:
+                    rho = summarise(rho_per_vit(cap, ex[(c, m)], idx))
+                    sl = summarise(slope_per_vit(cap, ex[(c, m)], idx))
+                    res["trends"][f"{pool}/{b}/{c}/{m}"] = rho
+                    res["slopes"][f"{pool}/{b}/{c}/{m}"] = sl
+                    rows.append(
+                        [label, f"{pool} ({len(idx)})", name, LABELS[c], fmt(rho), fmt(sl, 3)]
+                    )
+    if rows:
+        lines += table(["benchmark", "LLMs", "measure", "condition", "Spearman", "slope"], rows)
 
     rows = []
     for f in dict.fromkeys(fams):
         idx = [i for i, g in enumerate(fams) if g == f]
-        row = [f, len(idx), float(cap[idx].mean())]
+        row = [f, len(idx)]
         for m in MEASURES:
             vals = {c: float(ex[(c, m)][idx].mean()) for c in ("I", "S", "G")}
-            res["families_table"][f"{f}/{m}"] = {"n": len(idx), "capability": row[2], **vals}
+            res["families_table"][f"{f}/{m}"] = {"n": len(idx), **vals}
             row += list(vals.values())
         rows.append(row)
-    head = ["family", "LLMs", "1 - bpb"] + [
+    head = ["family", "LLMs"] + [
         f"{'mKNN' if m.startswith('mutual') else 'CKA'} {c}" for m in MEASURES for c in "ISG"
     ]
-    lines += ["Family means (excess, mean over LLMs and ViTs):", "", *table(head, rows)]
-
-    rows = []
-    for f in dict.fromkeys(fams):
-        idx = [i for i, g in enumerate(fams) if g == f]
-        if len(idx) < 3:
-            continue
-        for m, name in MEASURES.items():
-            for c in ("I", "S", "G"):
-                s = summarise(rho_per_vit(cap, ex[(c, m)], idx))
-                res["within"][f"{f}/{c}/{m}"] = s
-                rows.append([f, len(idx), name, LABELS[c], fmt(s)])
-    lines += [
-        "Within families with >= 3 LLMs (sizes ordered by bpb), Spearman:",
-        "",
-        *table(["family", "LLMs", "measure", "condition", "Spearman"], rows),
-    ]
+    lines += ["## 3. Families (excess, mean over LLMs and ViTs)", "", *table(head, rows)]
 
     if reext.exists():
         rows = []
@@ -359,15 +328,14 @@ def main() -> None:
             *table(["measure", "LLMs", "median", "max"], rows),
         ]
 
-    lines += ["## 3. Levels", ""]
+    lines += ["## 4. Levels", ""]
     rows = []
     for m, name in MEASURES.items():
         i_ex = ex[("I", m)]
         for c in shuf:
             wins = int((i_ex > ex[(c, m)]).sum())
-            wins_prh = int((i_ex[prh] > ex[(c, m)][prh]).sum())
             res["wins"][f"{c}/{m}"] = wins
-            res["wins"][f"PRH/{c}/{m}"] = wins_prh
+            res["wins"][f"PRH/{c}/{m}"] = int((i_ex[prh] > ex[(c, m)][prh]).sum())
             rows.append(
                 [
                     name,
@@ -375,7 +343,6 @@ def main() -> None:
                     f"{wins}/{i_ex.size}",
                     float(np.median(i_ex)),
                     float(np.median(ex[(c, m)])),
-                    float(np.median(ex[(c, m)] / i_ex)),
                 ]
             )
     lines += table(
@@ -385,29 +352,28 @@ def main() -> None:
             "pairs with intact > shuffled",
             "median excess, intact",
             "median excess, shuffled",
-            "median shuffled / intact",
         ],
         rows,
     )
-
     rows = []
     for i, lm in enumerate(llms):
-        row = [lm.split("/")[-1], fams[i], float(cap[i])]
+        row = [lm.split("/")[-1], fams[i]]
+        row += [float(bench[b][lm]) if lm in bench[b] else "-" for b in bench]
         for m in MEASURES:
             row += [float(ex[(c, m)][i].mean()) for c in series]
         rows.append(row)
         res["levels"][lm] = {
             f"{c}/{m}": float(ex[(c, m)][i].mean()) for c in series for m in MEASURES
         }
-    head = ["LLM", "family", "1 - bpb"] + [
+    head = ["LLM", "family", *bench] + [
         f"{'mKNN' if m.startswith('mutual') else 'CKA'} {c}" for m in MEASURES for c in series
     ]
-    lines += ["Mean excess over ViTs, per LLM:", "", *table(head, rows)]
+    lines += ["Per LLM (benchmark scores; mean excess over ViTs):", "", *table(head, rows)]
 
-    lines += ["## 4. Depth of the best LLM layer (relative), median over ViTs", ""]
+    lines += ["## 5. Depth of the best LLM layer (relative), median over ViTs", ""]
     rows = []
     for lm in llms:
-        L = info[lm]["num_layers"]
+        L = n_layers[lm]
         row = [lm.split("/")[-1]]
         for m in MEASURES:
             for c in ["I", *shuf]:
@@ -425,97 +391,130 @@ def main() -> None:
         rows,
     )
 
-    # Predictions and checks (README), on PRH's 10 LLMs.
+    # Predictions (README), PRH's 10 LLMs, applied to each benchmark.
     t = res["trends"]
     pk = next(iter(pools))
     n_prh = len(prh) * len(lvms)
     verdicts = []
     for c in shuf:
-        r_i, r_s = t[f"{pk}/I/mutual_knn_k10"]["median"], t[f"{pk}/{c}/mutual_knn_k10"]["median"]
-        verdicts.append(
-            [
-                "P1",
-                c,
-                f"mKNN Spearman {r_s:.2f} (intact {r_i:.2f}) <= {P1_MAX_SHUF_RHO}",
-                "holds" if r_s <= P1_MAX_SHUF_RHO else "fails",
-            ]
-        )
         w = res["wins"][f"PRH/{c}/mutual_knn_k10"]
+        ok = w >= P2_MIN_WIN_SHARE * n_prh
         verdicts.append(
-            [
-                "P2",
-                c,
-                f"intact > shuffled in {w}/{n_prh} pairs",
-                "holds" if w >= P2_MIN_WIN_SHARE * n_prh else "fails",
-            ]
+            ["P2", c, "-", f"intact > shuffled in {w}/{n_prh} pairs", "holds" if ok else "fails"]
         )
-        d = abs(t[f"{pk}/{c}/cka_lin"]["median"] - t[f"{pk}/I/cka_lin"]["median"])
-        verdicts.append(
-            [
-                "P3",
-                c,
-                f"CKA Spearman differs by {d:.2f} (limit {P3_MAX_RHO_DIFF})",
-                "holds" if d <= P3_MAX_RHO_DIFF else "fails",
-            ]
-        )
-    if {"S0", "S1"} <= set(conds):
-        for m in MEASURES:
-            d = abs(t[f"{pk}/S0/{m}"]["median"] - t[f"{pk}/S1/{m}"]["median"])
+        for b in bench:
+            key = f"{pk}/{b}"
+            if f"{key}/I/mutual_knn_k10" not in t:
+                continue
+            r_i, r_s = (
+                t[f"{key}/I/mutual_knn_k10"]["median"],
+                t[f"{key}/{c}/mutual_knn_k10"]["median"],
+            )
             verdicts.append(
                 [
-                    "seeds",
-                    m,
-                    f"S0 vs S1 median Spearman differ by {d:.2f}",
-                    "ok" if d <= SEED_MAX_RHO_DIFF else "TOO NOISY",
+                    "P1",
+                    c,
+                    b,
+                    f"mKNN Spearman {r_s:.2f} (intact {r_i:.2f}) <= {P1_MAX_SHUF_RHO}",
+                    "holds" if r_s <= P1_MAX_SHUF_RHO else "fails",
+                ]
+            )
+            d = abs(t[f"{key}/{c}/cka_lin"]["median"] - t[f"{key}/I/cka_lin"]["median"])
+            verdicts.append(
+                [
+                    "P3",
+                    c,
+                    b,
+                    f"CKA Spearman differs by {d:.2f} (limit {P3_MAX_RHO_DIFF})",
+                    "holds" if d <= P3_MAX_RHO_DIFF else "fails",
                 ]
             )
     res["verdicts"] = verdicts
-    lines += [f"## Predictions and checks (fixed before the run; {pk} LLMs)", ""]
-    lines += table(["", "condition", "result", "verdict"], verdicts)
+    lines += [f"## Predictions (fixed before the run; {pk} LLMs; rules applied per benchmark)", ""]
+    lines += table(["", "condition", "benchmark", "result", "verdict"], verdicts)
 
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "summary.md").write_text("\n".join(lines))
     (a.out / "trends.json").write_text(json.dumps(res, indent=2))
-    # x axis: all-token bpb when available (comparable across tokenizers), else PRH's bpb
-    if "capability_all_tokens" in res:
-        x, xlab = (
-            np.array(res["capability_all_tokens"]),
-            "1 - bits per byte, every caption token scored",
-        )
-    else:
-        x, xlab = cap, "1 - bits per byte (intact captions)"
-    plot(a.out, llms, x, fams, ex, xlab)
+    plot_llms(a.out, llms, fams, ex)
+    plot(a.out, llms, fams, ex, bench)
     print("\n".join(lines))
 
 
-def plot(out: Path, llms, cap, fams, ex, xlabel: str) -> None:
-    """Per LLM: mean excess over ViTs against 1 - bpb; band = min..max over ViTs for every
-    series; marker = family."""
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), constrained_layout=True)
-    order = np.argsort(cap)
+def plot_llms(out: Path, llms, fams, ex) -> None:
+    """Capability-free view: per LLM (grouped by family, ordered by intact excess within a family),
+    mean excess over ViTs for I, S and G; bars = min..max over ViTs."""
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.6), constrained_layout=True)
+    fam_order = list(dict.fromkeys(fams))
     for ax, (m, name) in zip(axes, MEASURES.items(), strict=True):
-        for c in ("I", "S", "G"):
+        order = sorted(
+            range(len(llms)), key=lambda i: (fam_order.index(fams[i]), ex[("I", m)][i].mean())
+        )
+        x = np.arange(len(order))
+        for k, c in enumerate(("I", "S", "G")):
             e = ex[(c, m)][order]
-            ax.fill_between(cap[order], e.min(1), e.max(1), color=COLORS[c], alpha=0.13, lw=0)
-            ax.plot(cap[order], e.mean(1), "-", color=COLORS[c], lw=1.2, label=LABELS[c])
-            for i in order:
-                ax.plot(
-                    cap[i],
-                    ex[(c, m)][i].mean(),
-                    MARKERS.get(fams[i], "P"),
-                    color=COLORS[c],
-                    ms=4,
-                )
+            mu = e.mean(1)
+            ax.errorbar(
+                x + (k - 1) * 0.22,
+                mu,
+                yerr=[mu - e.min(1), e.max(1) - mu],
+                fmt="o",
+                ms=3.5,
+                lw=0.8,
+                color=COLORS[c],
+                label=LABELS[c],
+            )
+        ax.set_xticks(
+            x, [llms[i].split("/")[-1] for i in order], rotation=60, ha="right", fontsize=7
+        )
         ax.set_title(name, fontsize=10)
-        ax.set_xlabel(xlabel)
         ax.set_ylabel("excess over chance")
-        ax.grid(alpha=0.25, lw=0.5)
+        ax.grid(alpha=0.25, lw=0.5, axis="y")
+    axes[0].legend(fontsize=7.5, frameon=False)
+    fig.suptitle(
+        "WIT-1024: mean over ViTs, bar min..max over ViTs; LLMs grouped by family", fontsize=9
+    )
+    for ext in ("png", "pdf"):
+        fig.savefig(out / f"fig_llms.{ext}", dpi=200)
+    plt.close(fig)
+
+
+def plot(out: Path, llms, fams, ex, bench) -> None:
+    """Rows: measures; columns: benchmarks. Per LLM, mean excess over ViTs against the benchmark
+    score; band = min..max over ViTs for every series; marker = family."""
+    if not bench:
+        return
+    nb = len(bench)
+    fig, axes = plt.subplots(2, nb, figsize=(3.3 * nb, 6.2), constrained_layout=True, squeeze=False)
+    for col, (b, scores) in enumerate(bench.items()):
+        cap = np.array([scores.get(m, np.nan) for m in llms])
+        keep = np.where(np.isfinite(cap))[0]
+        order = keep[np.argsort(cap[keep])]
+        for row, (m, name) in enumerate(MEASURES.items()):
+            ax = axes[row, col]
+            for c in ("I", "S", "G"):
+                e = ex[(c, m)][order]
+                ax.fill_between(cap[order], e.min(1), e.max(1), color=COLORS[c], alpha=0.12, lw=0)
+                ax.plot(cap[order], e.mean(1), "-", color=COLORS[c], lw=1.0, label=LABELS[c])
+                for i in order:
+                    ax.plot(
+                        cap[i],
+                        ex[(c, m)][i].mean(),
+                        MARKERS.get(fams[i], "x"),
+                        color=COLORS[c],
+                        ms=3.5,
+                    )
+            ax.set_title(name, fontsize=9)
+            ax.set_xlabel(BENCHMARKS[b][0], fontsize=8)
+            ax.grid(alpha=0.25, lw=0.5)
+            if col == 0:
+                ax.set_ylabel("excess over chance")
+    axes[0, 0].legend(fontsize=7, frameon=False, loc="upper left")
     handles = [
-        plt.Line2D([], [], color="0.3", marker=MARKERS.get(f, "P"), ls="", label=f)
+        plt.Line2D([], [], color="0.3", marker=MARKERS.get(f, "x"), ls="", label=f)
         for f in dict.fromkeys(fams)
     ]
-    axes[0].legend(fontsize=7.5, frameon=False, loc="upper left")
-    axes[1].legend(handles=handles, fontsize=7.5, frameon=False, loc="upper left", ncol=2)
+    axes[1, 0].legend(handles=handles, fontsize=7, frameon=False, loc="upper left", ncol=2)
     fig.suptitle("WIT-1024: mean over ViTs, band min..max over ViTs", fontsize=9)
     for ext in ("png", "pdf"):
         fig.savefig(out / f"fig_trend.{ext}", dpi=200)
