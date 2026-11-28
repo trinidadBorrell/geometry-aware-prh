@@ -239,6 +239,44 @@ Slopes over 15 on the all-token axis: mKNN I 0.063, S 0.020, G 0.045; CKA I 0.08
 - Point 1 is a caution about PRH's evidence: the bpb-alignment trend depends on how bpb is computed and on which families are in the pool.
 - Gemma-2 is the case to understand: worse at predicting these captions, yet among the best aligned, and with the largest order gain.
 
+## The start token: features and bpb (`bos_check.py`, 2026-11-28)
+
+**The problem.** A causal LM predicts token t from tokens before t. Every pipeline here (platonic-rep, exp-016, exp-031) feeds the caption with the tokenizer's defaults, mean-pools hidden states over all non-padding tokens, and scores bpb from the same pass. The tokenizers differ:
+- **LLaMA, OpenLLaMA, Llama-3, Gemma-2** add a BOS. It is part of the pooled mean, and every caption token is scored.
+- **BLOOMZ, Qwen2.5** add nothing. The first caption token has no context: it is never scored, but its bytes stay in bpb's denominator. Its hidden state is pooled.
+
+**Measured** on WIT-1024 (local GPU; Llama-3.2-1B adds a BOS, Qwen2.5-1.5B does not). Alignment is the calibrated excess at the best layer pair.
+
+| | Llama-3.2-1B | Qwen2.5-1.5B |
+|---|---|---|
+| norm of the first token / other tokens, middle layers | 20-174x (BOS) | about 12x (first caption word); 150-295x for a prepended <\|endoftext\|> |
+| 10-NN sharing caption length +/- 1 token (random 0.11) | 0.38 with BOS in the mean, 0.24 without | 0.47 default, 0.21 with prefix and caption-only mean |
+| mKNN, DINOv2-S / CLIP-B: default | 0.084 / 0.123 | 0.087 / 0.127 |
+| mKNN: start token in input, not in mean | 0.099 / 0.145 | 0.096 / 0.142 |
+| CKA: default | 0.180 / 0.268 | 0.213 / 0.307 |
+| CKA: start token in input, not in mean | 0.230 / 0.318 | 0.218 / 0.319 |
+| bpb, default, mean of per-caption bpb (PRH) | 1.778 | 1.616 (first token unscored) |
+| bpb, every token scored, mean of per-caption | 1.778 | 1.964 |
+| bpb, every token scored, corpus (total bits / total bytes) | 1.408 | 1.524 |
+
+**Why it matters.**
+- The start token is an attention sink with a massive activation.
+- Its hidden state is the same for every caption (it attends only to itself).
+- In the mean it enters with weight 1/(n+1), so pooled features carry caption length, and neighbourhoods group captions of similar length.
+- Without a BOS, the first caption word takes over the sink role, so its identity is amplified in the mean.
+- Both lower alignment, by amounts (mKNN +0.009 to +0.022, CKA up to +0.05 when fixed) comparable to the family differences in the capability trend (BLOOMZ 0.095 vs LLaMA-type 0.13).
+- And the handling differs by family, exactly along the BLOOMZ vs LLaMA axis.
+
+**Correct handling (proposed for all LLM features and bpb from now on).** This follows lm-evaluation-harness's rolling log-likelihood: the prefix token is the model's BOS, or its EOT/EOS if it has none.
+1. **Input:** one start token before every caption, for every model: its BOS if it has one, otherwise its document separator (EOS: `</s>` for BLOOMZ, `<|endoftext|>` for Qwen).
+2. **Features:** mean over the caption's own tokens only. The start token and padding are excluded. The start token stays in the input, so each caption token is processed in its normal context.
+3. **bpb:** score every caption token (the first one conditioned on the start token), divided by the caption's UTF-8 bytes, aggregated as total bits / total bytes (the standard bits per byte). PRH's mean of per-caption bpb over-weights short captions (Qwen: 1.96 vs 1.52).
+
+**Consequences.**
+- PRH's stored features, exp-016's WIT-10k features and exp-031's features use the default recipe. The paper's setup section wrongly says special tokens are excluded.
+- Re-extracting with the corrected recipe changes levels by about 0.01-0.02 (mKNN), and possibly the family ordering.
+- The intact-vs-shuffled comparison is within one model and one recipe, so the order effect is less exposed, but it should be re-run too.
+
 ## Run plan
 
 - **Pod:** one RTX PRO 4500 Blackwell (32 GB), EU-RO-1, template `sw0wyyvy63` with the volume. 13B in bf16 is 26 GB, so if it does not fit, the next rung is an A100 80GB (ask first). Container disk: 60 GB rather than the template's 30 GB, in case weights have to be downloaded.
