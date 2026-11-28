@@ -267,15 +267,19 @@ Slopes over 15 on the all-token axis: mKNN I 0.063, S 0.020, G 0.045; CKA I 0.08
 - Both lower alignment, by amounts (mKNN +0.009 to +0.022, CKA up to +0.05 when fixed) comparable to the family differences in the capability trend (BLOOMZ 0.095 vs LLaMA-type 0.13).
 - And the handling differs by family, exactly along the BLOOMZ vs LLaMA axis.
 
-**Correct handling (proposed for all LLM features and bpb from now on).** This follows lm-evaluation-harness's rolling log-likelihood: the prefix token is the model's BOS, or its EOT/EOS if it has none.
-1. **Input:** one start token before every caption, for every model: its BOS if it has one, otherwise its document separator (EOS: `</s>` for BLOOMZ, `<|endoftext|>` for Qwen).
-2. **Features:** mean over the caption's own tokens only. The start token and padding are excluded. The start token stays in the input, so each caption token is processed in its normal context.
-3. **bpb:** score every caption token (the first one conditioned on the start token), divided by the caption's UTF-8 bytes, aggregated as total bits / total bytes (the standard bits per byte). PRH's mean of per-caption bpb over-weights short captions (Qwen: 1.96 vs 1.52).
+**Decision (revised 2026-11-28 after checking the literature): drop caption bpb; keep PRH's feature recipe.**
 
-**Consequences.**
-- PRH's stored features, exp-016's WIT-10k features and exp-031's features use the default recipe. The paper's setup section wrongly says special tokens are excluded.
-- Re-extracting with the corrected recipe changes levels by about 0.01-0.02 (mKNN), and possibly the family ordering.
-- The intact-vs-shuffled comparison is within one model and one recipe, so the order effect is less exposed, but it should be re-run too.
+- **Caption bpb was never PRH's capability axis.**
+  - Huh et al. used bpb on OpenWebText (exp-002; exp-023 README already notes "bpb is on WIT captions, not OpenWebText as in the paper").
+  - Koepke et al. (2026, App. F.1, Table 3) use six lm-evaluation-harness benchmarks with default configurations: HellaSwag 0-shot acc, WikiText 0-shot 1 - bits per byte, ARC-Challenge 4-shot acc, GSM8K 5-shot exact match, MMLU 5-shot acc, LogiQA2 5-shot acc.
+  - Caption bpb is a by-product of platonic-rep's feature extraction that exp-023 and exp-031 used as a stand-in.
+- **Capability will come from those six benchmarks.** The harness already handles the start token: its loglikelihood prefix is the model's BOS, else its EOS (`HFLM.prefix_token_id`), and WikiText bits per byte is total bits / total bytes over rolling windows. Nothing needs fixing on our side.
+- **Features keep PRH's recipe**, which is also Koepke et al.'s ("average pooling over non-padding tokens"), for comparability with PRH, Gröger et al. and Koepke et al. The paper must describe it correctly: the BOS is pooled where the tokenizer adds one. The measurement above goes in an appendix robustness note.
+- **No re-extraction is needed:**
+  - Every comparison in the findings (intact vs shuffled, masked vs intact, layer 0 vs best layer) is within one model and one recipe.
+  - The start-token fix moved a BOS model (+0.015/+0.022) and a no-BOS model (+0.009/+0.015) in the same direction.
+  - On long captions the start token's weight is 1/(n+1) with n in the hundreds.
+  - An optional check, if a reviewer asks: re-extract 2 LLMs on Gemini captions without the start token in the mean. That is the one place where a level comparison (words 0.260 vs LLMs 0.253) is close enough for 0.01 to matter.
 
 ## Run plan
 
