@@ -54,6 +54,12 @@ PRH's central evidence is a trend: LLMs that model language better align better 
 
   MMLU (5-shot) and GSM8K (5-shot) are deferred. Trends are reported per benchmark, as Koepke et al. do, with no composite score.
 
+  Two departures from the bare defaults, both recorded in each result JSON:
+  - WikiText is scored in rolling windows of the model's maximum length. For long-context models (Qwen2.5 32k, Llama-3.x 128k, Gemma-2 8k) the windows are capped at 4,096 tokens, so the vocabulary-sized logits fit one 32 GB GPU. 2k-context models are unchanged, and almost all WikiText-2 documents are shorter than 4,096 tokens.
+  - LogiQA2's dataset (`baber/logiqa2`, as named in the harness task) still uses a loading script, so the venv pins `datasets==3.6.0` with `HF_DATASETS_TRUST_REMOTE_CODE=1`.
+
+  Smoke test on the pod (20 items per task): BLOOMZ-560m and Qwen2.5-1.5B ran all four tasks; the recorded shots and metric keys are as listed above.
+
 ## Checks
 
 - **Layer 0 does not change under a token shuffle** (no input position embeddings). Min row cosine 1.000 for bloomz-560m, llama-7b, Qwen2.5-1.5B, Llama-3.2-3B and Gemma-2-9B (50 captions each).
