@@ -2,7 +2,7 @@
 
 **Status:**
 - Features and calibrated scores: done 2026-11-28. PRH's 10 LLMs: pod run at 6d4d3e5, two shuffle seeds. 5 newer LLMs: f7de431, seed 0.
-- Capability benchmarks: running (`bench.py`).
+- Capability benchmarks: done 2026-11-28 (`bench.py`), all 15 LLMs, one RTX PRO 4500 pod.
 
 **Owner:** oddharak
 
@@ -54,11 +54,34 @@ PRH's central evidence is a trend: LLMs that model language better align better 
 
   MMLU (5-shot) and GSM8K (5-shot) are deferred. Trends are reported per benchmark, as Koepke et al. do, with no composite score.
 
-  Two departures from the bare defaults, both recorded in each result JSON:
+  Departures from the bare defaults, all recorded in each result JSON:
   - WikiText is scored in rolling windows of the model's maximum length. For long-context models (Qwen2.5 32k, Llama-3.x 128k, Gemma-2 8k) the windows are capped at 4,096 tokens, so the vocabulary-sized logits fit one 32 GB GPU. 2k-context models are unchanged, and almost all WikiText-2 documents are shorter than 4,096 tokens.
   - LogiQA2's dataset (`baber/logiqa2`, as named in the harness task) still uses a loading script, so the venv pins `datasets==3.6.0` with `HF_DATASETS_TRUST_REMOTE_CODE=1`.
+  - **WikiText reads exactly one BOS.** The harness starts every rolling window with a prefix token (BOS) and also encodes the document with the tokenizer's default special tokens. Tokenizers that add BOS themselves (Llama, OpenLLaMA, Gemma) then read BOS twice and are scored on predicting the second one. `bench.py` encodes WikiText documents without special tokens. Models without a BOS (BLOOMZ, Qwen2.5) are unchanged. The effect is small: bits per byte drop by 0.002-0.005 for the Llama-type models (the harness-default scores are kept under `previous`).
+  - OpenLLaMA uses its slow (sentencepiece) tokenizer, as its model card advises.
+  - Batch size is the harness's `auto`; one model (bloomz-7b1) ran out of memory on ARC and was rerun with `expandable_segments`, still at `auto`.
 
-  Smoke test on the pod (20 items per task): BLOOMZ-560m and Qwen2.5-1.5B ran all four tasks; the recorded shots and metric keys are as listed above.
+  Smoke test on the pod (20 items per task): BLOOMZ-560m and Qwen2.5-1.5B ran all four tasks; the recorded shots and metric keys are as listed above. The full run scored every item (HellaSwag 10,042, WikiText 62 documents, ARC-Challenge 1,172, LogiQA2 1,572).
+
+  **Left out: Gemma-2-9B on WikiText.** It scores 0.864 bits per byte (word perplexity 24.6), worse than BLOOMZ-3B, while it is the best of the 15 on HellaSwag and ARC-Challenge. Public references put it near 0.6 bits per byte (llama.cpp WikiText-2 token perplexity about 6.9). The single-BOS fix leaves it unchanged (0.866 to 0.864), and the mirror's config has both soft-cappings. The multiple-choice tasks compare likelihoods across answers and are unaffected. Cause not found; `analyze.py` (`EXCLUDED`) drops this one score, so the all-15 WikiText trend uses 14 LLMs. Gemma-2 is not among PRH's 10.
+
+| LLM | HellaSwag | WikiText bpb | ARC-C | LogiQA2 |
+|---|---|---|---|---|
+| bloomz-560m | 0.317 | 1.076 | 0.210 | 0.225 |
+| bloomz-1b1 | 0.346 | 0.953 | 0.221 | 0.226 |
+| bloomz-1b7 | 0.385 | 0.950 | 0.264 | 0.225 |
+| bloomz-3b | 0.425 | 0.883 | 0.317 | 0.236 |
+| bloomz-7b1 | 0.475 | 0.803 | 0.372 | 0.253 |
+| open_llama_3b | 0.494 | 0.657 | 0.369 | 0.265 |
+| open_llama_7b | 0.528 | 0.623 | 0.421 | 0.273 |
+| open_llama_13b | 0.558 | 0.591 | 0.439 | 0.295 |
+| llama-7b | 0.571 | 0.604 | 0.451 | 0.278 |
+| llama-13b | 0.600 | 0.568 | 0.510 | 0.299 |
+| Qwen2.5-1.5B | 0.502 | 0.683 | 0.487 | 0.450 |
+| Qwen2.5-7B | 0.600 | 0.594 | 0.592 | 0.658 |
+| Llama-3.2-3B | 0.557 | 0.610 | 0.449 | 0.326 |
+| Llama-3.1-8B | 0.608 | 0.546 | 0.550 | 0.405 |
+| Gemma-2-9B | 0.610 | (0.864, left out) | 0.634 | 0.518 |
 
 ## Checks
 
@@ -81,7 +104,7 @@ PRH's central evidence is a trend: LLMs that model language better align better 
 
 ## Results
 
-Tables: `summary.md`, `trends.json`; figure `fig_trend.png` (one panel per benchmark and measure, once benchmarks exist).
+Tables: `summary.md`, `trends.json`; figures `fig_llms.png` (per LLM, no capability axis) and `fig_trend.png` (one panel per benchmark and measure).
 
 **1. Most of the level survives shuffling; intact still beats shuffled everywhere.**
 - Intact > shuffled in 255/255 pairs (and 170/170 for PRH's 10 with either seed), on both measures. **P2 holds.**
@@ -116,11 +139,27 @@ Within the newer families, the larger model gains more in G than in S: Qwen2.5 1
 
 **4. Depth:** the best LLM layer moves little between intact and shuffled input (relative depth about 0.7-1.0 in both).
 
-**5. Capability trends:** pending the benchmark run. Per benchmark, P1 and P3 are on PRH's 10, and the trends of I, S and G cover PRH's 10 and all 15.
+**5. Capability trends: the trend is in the part that needs order.** Per ViT, across LLMs: median Spearman with capability, and median slope (excess per unit of benchmark score). PRH's 10 LLMs:
 
-**Reading so far.**
+| benchmark | mutual 10-NN rho: I / S / G | slope: I / S / G | CKA rho: I / S / G |
+|---|---|---|---|
+| HellaSwag | 0.96 / 0.81 / 0.96 | 0.177 / 0.055 / 0.136 | 0.59 / -0.20 / 0.85 |
+| WikiText (1 - bpb) | 0.96 / 0.82 / 0.96 | 0.096 / 0.029 / 0.074 | 0.60 / -0.18 / 0.83 |
+| ARC-Challenge | 0.95 / 0.83 / 0.95 | 0.166 / 0.051 / 0.127 | 0.52 / -0.26 / 0.84 |
+| LogiQA2 | 0.93 / 0.78 / 0.95 | 0.603 / 0.168 / 0.474 | 0.68 / 0.03 / 0.88 |
+
+- **Mutual 10-NN.** Shuffled alignment still rises with capability (rho about 0.8), but slowly: on HellaSwag its slope is 0.055 against 0.136 for the order gain. Most of the rise of intact alignment is in G, and G ranks the LLMs at least as well as intact alignment does, on every benchmark.
+- **CKA.** Shuffled alignment has no trend (rho -0.26 to 0.03); the order gain has one (0.83-0.88), stronger than intact alignment's (0.52-0.68).
+- **All 15 LLMs** (summary.md): every trend is weaker, because the newer models score higher on the benchmarks without aligning better (Qwen2.5-7B and Gemma-2-9B sit at intact 0.108 and 0.131 against LLaMA-13B's 0.130). This is Koepke et al.'s saturation, and it is strongest on the reasoning benchmarks: intact mutual 10-NN rho 0.83 (HellaSwag), 0.89 (WikiText), 0.67 (ARC-Challenge), 0.58 (LogiQA2). G stays at least level with intact on every benchmark and measure (mutual 10-NN 0.85 / 0.89 / 0.72 / 0.62), and shuffled stays lowest (0.53 / 0.64 / 0.33 / 0.18).
+- **Verdicts (PRH's 10).**
+  - P1 fails on every benchmark: the shuffled mutual 10-NN trend keeps rho 0.78-0.83, above the 0.6 threshold. Its slope is shallow, so the rule as written (a rank threshold) misses what the slopes show.
+  - P3 fails on every benchmark, in the opposite direction from its reading: CKA's shuffled trend vanishes while the intact one is moderate. Global alignment's capability trend is not lexical either.
+  - P2 holds (170/170).
+
+**Reading.**
 - The capability-free result (point 2) is the robust core: LLMs differ in alignment mainly through the part that needs word order.
-- The benchmarks will show which capabilities that part tracks. Koepke et al. find the alignment-capability trend saturates for newer models on reasoning benchmarks (ARC, MMLU, GSM8K, LogiQA2), while HellaSwag and WikiText extrapolate better.
+- The capability trend follows the same split. The words alone (shuffled) carry most of the level and little of the trend; the part that needs order carries most of the trend, on all four benchmarks and both measures.
+- For newer models the trend saturates, as Koepke et al. report: they score higher on the benchmarks without aligning better.
 - What "needs order" means: shuffled words are still read in context (every token attends to the others); what they lose is order. Two readings fit:
   - (a) composition (which attribute belongs to which object) that matches the image;
   - (b) a more precise encoding of the same words in well-formed text, with shuffling putting every model out of distribution.
@@ -166,4 +205,4 @@ Both pod scripts terminate their pod `GRACE` seconds after the job. Never `pkill
 **Cost so far:**
 - features for PRH's 10: about 2.7 h, about $2;
 - the newer 5: about 1 h, about $0.7;
-- benchmarks: estimated 3-5 h on an RTX PRO 4500 ($0.72/h).
+- benchmarks: about 8 h on an RTX PRO 4500 ($0.72/h), about $5.80, including three reruns (OOM, a missing tokenizer dependency, an incomplete volume snapshot) and the single-BOS WikiText pass; plus a few minutes of a CPU pod to copy the results.

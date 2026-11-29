@@ -107,12 +107,24 @@ def load_layers(stored: Path, out: Path) -> tuple[list[str], list[str], dict]:
     return meta["llms"], meta["lvms"], layers
 
 
+# (llm, benchmark) scores left out of every trend, with the reason (README "Capability").
+EXCLUDED = {
+    ("unsloth/gemma-2-9b", "wikitext"): (
+        "0.864 bits per byte (word perplexity 24.6) is far from public references (llama.cpp "
+        "WikiText-2 token perplexity about 6.9, about 0.6 bits per byte) and unchanged by the "
+        "single-BOS fix; cause not found. Its multiple-choice scores are unaffected."
+    ),
+}
+
+
 def load_bench(out: Path) -> dict[str, dict[str, float]]:
-    """benchmark -> {llm: capability score} from bench/*.json."""
+    """benchmark -> {llm: capability score} from bench/*.json, without EXCLUDED."""
     scores: dict[str, dict[str, float]] = {b: {} for b in BENCHMARKS}
     for path in sorted((out / "bench").glob("*.json")):
         rec = json.loads(path.read_text())
         for b, (_, f) in BENCHMARKS.items():
+            if (rec["model"], b) in EXCLUDED:
+                continue
             if b in rec.get("tasks", {}):
                 scores[b][rec["model"]] = float(f(rec["tasks"][b]["score"]))
     return {b: s for b, s in scores.items() if s}
@@ -275,6 +287,8 @@ def main() -> None:
     lines += ["## 2. Capability trends (lm-evaluation-harness, Koepke et al. 2026 settings)", ""]
     if not bench:
         lines += ["No benchmark results under `bench/` yet.", ""]
+    for (lm, b), why in EXCLUDED.items():
+        lines += [f"Left out: {lm.split('/')[-1]} on {BENCHMARKS[b][0].split(',')[0]}. {why}", ""]
     rows = []
     for b, scores in bench.items():
         label = BENCHMARKS[b][0]
