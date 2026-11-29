@@ -63,7 +63,7 @@ max-over-layers null; (3) the B3 difference (Gemini minus original) per LLM x Vi
   against the null of the max (Algorithm 2); at n = 1024 also ORC given density and density
   agreement (k = 10, 30; exp-014 `layer_task` and `paired`), calibrated the same way;
   near-duplicate samples (nearest-neighbour distance < 1% of the median) left out of the ORC
-  statistics; bootstrap 95% CI of the mutual-kNN excess at the best and final cells.
+  statistics; bootstrap 95% CI of the mutual-kNN calibrated score at the best and final cells.
 - Smoke test on fake features: correlated "towers" give mutual kNN 0.54 (null 0.01), the shuffled
   and random pairs stay at null, a planted duplicate is flagged and dropped.
 
@@ -117,7 +117,7 @@ layers), n = 1024, 3 seeds. Best layer pair, mean over seeds (null 95% threshold
 
 ### Arms A, B, D and references (`results/exp-016-positive-controls/summary.md`, `fig_groups`, `fig_b3`)
 
-183 model pairs. Values are the excess over the shuffled-pairing null (score - mu0) at the best
+183 model pairs. Values are the calibrated score (score - mu0, the mean of the shuffled-pairing null) at the best
 layer pair, median [min, max] over the group's pairs. The best cell is a maximum over all layer
 pairs, so it is compared with the null 95% threshold *of that maximum* (Algorithm 2): ~0.004 for
 mutual kNN, 0.03-0.15 for CKA and ~0.11 for ORC given density at n = 1024. The shuffled pairs show

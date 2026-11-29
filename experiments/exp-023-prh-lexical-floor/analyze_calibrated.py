@@ -1,6 +1,6 @@
 """exp-023: calibrated TF-IDF floor, layer 0 and best layer on the PRH pool (Algorithm 2).
 
-Excess is the raw max minus the mean of the null of the max, over the cells each series chooses from.
+Calibrated score is the raw max minus the mean of the null of the max, over the cells each series chooses from.
 g is Gröger's gated score, (raw - tau) / (1 - tau). Writes `calibrated_summary.md`, `fig_calibrated.*`.
 
     uv run python experiments/exp-023-prh-lexical-floor/analyze_calibrated.py --out <dir> \\
@@ -132,7 +132,7 @@ def main() -> None:
         [
             "measure",
             "series",
-            "median excess / best",
+            "median calibrated score / best",
             "min",
             "max",
             "median g / best",
@@ -171,7 +171,7 @@ def main() -> None:
                 ]
             )
     lines += [
-        "## LLM capability: Spearman across LLMs, one value per ViT, on calibrated excess",
+        "## LLM capability: Spearman across LLMs, one value per ViT, on calibrated score",
         "",
     ]
     lines += table(["measure", "series", "capability", "Spearman, median (min to max)"], t)
@@ -182,7 +182,7 @@ def main() -> None:
         for key in KEYS:
             row += [float(res[(key, x)]["ex"][i].mean()) for x in ("tfidf", "layer0", "best")]
         t.append(row)
-    lines += ["## By LLM: mean calibrated excess over 17 ViTs", ""]
+    lines += ["## By LLM: mean calibrated score over 17 ViTs", ""]
     lines += table(
         [
             "LLM",
@@ -202,7 +202,7 @@ def main() -> None:
         for key in KEYS:
             row += [float(res[(key, x)]["ex"][:, j].mean()) for x in ("tfidf", "layer0", "best")]
         t.append(row)
-    lines += ["## By ViT: mean calibrated excess over 10 LLMs", ""]
+    lines += ["## By ViT: mean calibrated score over 10 LLMs", ""]
     lines += table(
         ["ViT", "mKNN TF-IDF", "mKNN L0", "mKNN best", "CKA TF-IDF", "CKA L0", "CKA best"], t
     )
@@ -218,7 +218,7 @@ def main() -> None:
             gap = (res[(key, "best")]["ex"] - res[(key, "tfidf")]["ex"])[:, jj].mean(0)
             row.append(f"{spearmanr(sz, gap).statistic:.2f}")
             t.append(row)
-    lines += ["## ViT size, within family: Spearman on mean excess", ""]
+    lines += ["## ViT size, within family: Spearman on mean calibrated score", ""]
     lines += table(["family", "measure", "TF-IDF", "layer 0", "best", "best - TF-IDF"], t)
     (a.out / "calibrated_summary.md").write_text("\n".join(lines), encoding="utf-8")
 
@@ -260,7 +260,7 @@ def main() -> None:
             ax.set_xticks(x, labels, rotation=45, ha="right", fontsize=7.5)
             ax.tick_params(colors="#52514e", length=0)
             ax.set_ylim(bottom=0)
-        axes[r, 0].set_ylabel(f"{name}\nexcess over null of max")
+        axes[r, 0].set_ylabel(f"{name}\ncalibrated score")
     axes[0, 0].set_title(
         "By LLM, ordered by 1 - bpb on captions (band: 17 ViTs)", fontsize=9, loc="left"
     )

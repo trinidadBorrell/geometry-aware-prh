@@ -52,7 +52,7 @@ m is absolute, from 2 to 512. m = 1 is excluded: l2 on one coordinate is a sign,
 
 - Mutual kNN (k = 10) and linear CKA for every layer pair (7 evenly spaced layers per model).
 - Each cell is calibrated against a permutation null of the pairing (`layer_calibration` Algorithm 1). The max over cells is compared with the null of the max (Algorithm 2). The same permutations are used at every setting.
-- Primary statistic: **excess** = max score − mean of the null of the max.
+- Primary statistic: **calibrated score** = max score − mean of the null of the max.
 - `calibrated_pairs` builds each B model's permuted Grams once per chunk for all pairs. Mutual-kNN nulls use `knn_sweep`. Both are tested to match the dense per-pair computation exactly.
 
 **Self-retention:** per model and layer, mutual kNN and CKA between the truncated and the full layer. For a pair, the reference is the geometric mean of the two models' retention at the pair's fixed cell, which is the best layer pair untruncated.
@@ -91,7 +91,7 @@ Setup: two "models" share 8 latents and each has 16 private latents, rotated int
 
 **Run settings:** 50 permutations, 2 random draws, 16 min on the laptop CPU. Code at `3fc04e1` plus the uncommitted exp-019 files.
 
-**Untruncated excess:**
+**Untruncated calibrated score:**
 
 | | mutual kNN | CKA |
 |---|---|---|
@@ -102,7 +102,7 @@ Setup: two "models" share 8 latents and each has 16 private latents, rotated int
 - Uncentred PRH: 0.087 / 0.200 for X.
 - D_shuffle stays within ±0.003 at every setting and operator, so no truncation level manufactures agreement.
 
-**Relative excess / self-retention at the fixed cell** (mean over pairs):
+**Relative calibrated score / self-retention at the fixed cell** (mean over pairs):
 
 | | m = 8 | 16 | 32 | 64 | 128 |
 |---|---|---|---|---|---|
@@ -118,24 +118,24 @@ Setup: two "models" share 8 latents and each has 16 private latents, rotated int
 
 1. **H-T0 holds.**
    - Under random truncation the cross-modal mKNN curve follows self-retention: 0.23 vs 0.24 at m = 32, 0.45 vs 0.39 at m = 64.
-   - In absolute terms, keeping 512 random dimensions retains 95% of X's mKNN excess, and 128 retain 67%. This reproduces the papers' redundancy.
+   - In absolute terms, keeping 512 random dimensions retains 95% of X's mKNN calibrated score, and 128 retain 67%. This reproduces the papers' redundancy.
    - It carries no cross-modal information, which is the critique's prediction.
    - `rand_coord` and `rand_proj` agree within 0.03 for X and W_llm.
    - For W_vit, random directions do better than random coordinates at m = 16-32 (0.31 vs 0.22, 0.50 vs 0.40): the ViT channel basis is mildly privileged.
 2. **The two measures locate cross-modal agreement in different bands.**
-   - **CKA:** cross-modal CKA sits in the top ~2-8 PCs. Removing only the top 2 leaves 56% of X's CKA, against 73% self-retention; removing the top 8 leaves 23% vs 49%. Truncating to 8-16 PCs *raises* the excess to 1.12-1.16×. This matches Koepke et al.'s top-eigenmode result. **Corrected by the D2 run:** the rise is in the excess only. Raw CKA falls, and the null falls further, so this is not "degrading dimensions" (D2 finding 2).
+   - **CKA:** cross-modal CKA sits in the top ~2-8 PCs. Removing only the top 2 leaves 56% of X's CKA, against 73% self-retention; removing the top 8 leaves 23% vs 49%. Truncating to 8-16 PCs *raises* the calibrated score to 1.12-1.16×. This matches Koepke et al.'s top-eigenmode result. **Corrected by the D2 run:** the rise is in the calibrated score only. Raw CKA falls, and the null falls further, so this is not "degrading dimensions" (D2 finding 2).
    - **Mutual kNN:** cross-modal local agreement survives removing the top 8 PCs (89% vs 65% self-retention), is nearly complete in the top 64 (0.99 vs 0.77), and is gone after removing the top 128. It lives in roughly **PCs 8-64**, a band more concentrated than the models' own local structure. So Koepke's top-mode picture does not carry over to local structure.
 3. **H-T1 is not supported for mutual kNN.**
    - No top-m truncation raises cross-modal mKNN (X peaks at 1.01× at m = 128, which is noise).
    - The tail beyond ~64 PCs is neither shared nor harmful for neighbourhoods. It only dilutes CKA.
 4. **Within-modality agreement extends further into the spectrum than cross-modal agreement.**
-   - After removing the top 64 PCs, W_llm keeps 42% of its mKNN excess (self 22%), while X keeps 16% (self 21%).
+   - After removing the top 64 PCs, W_llm keeps 42% of its mKNN calibrated score (self 22%), while X keeps 16% (self 21%).
    - So the "shared band" between LLMs is wider than the one between an LLM and a ViT, consistent with F5 / F6 (shared content bounds alignment).
    - W_vit behaves like X here, but the ViTs are low-dimensional (d = 192-768), which confounds the comparison.
 
 **Caveats:**
 
-- Small models, original WIT captions, and n = 1024: the X excess is only ~0.1.
+- Small models, original WIT captions, and n = 1024: the X calibrated score is only ~0.1.
 - 50 permutations instead of 200, and 2 random draws.
 - No null of the max over m yet. The CKA gain from selecting m is therefore not yet calibrated, but D_shuffle shows none of it.
 - m is absolute while d differs across models (192-2048).
@@ -158,14 +158,14 @@ Setup: two "models" share 8 latents and each has 16 private latents, rotated int
 - B1 (same LLM, original × Gemini caption): 4;
 - D_shuffle: 1.
 
-**Run settings:** 200 permutations (p floor 0.005), 2 draws of random coordinates, 1 of random directions, 47 settings. Code at `aac9fdf`. cpu3g 16 vCPU, about 1.9 h, about $1.25. D_shuffle has excess within ±0.003 at every setting and operator.
+**Run settings:** 200 permutations (p floor 0.005), 2 draws of random coordinates, 1 of random directions, 47 settings. Code at `aac9fdf`. cpu3g 16 vCPU, about 1.9 h, about $1.25. D_shuffle has calibrated score within ±0.003 at every setting and operator.
 
-`bands.py` adds the band widths, the caption and size comparisons and the null of the max over m (`d2s/bands.md`). Band widths use the excess at the best cell (log2-interpolated):
+`bands.py` adds the band widths, the caption and size comparisons and the null of the max over m (`d2s/bands.md`). Band widths use the calibrated score at the best cell (log2-interpolated):
 
-- m90: top-m PCs needed to reach 90% of the untruncated excess;
+- m90: top-m PCs needed to reach 90% of the untruncated calibrated score;
 - d50: leading PCs whose removal halves it.
 
-| mutual kNN | untruncated excess | m90 | d50 |
+| mutual kNN | untruncated calibrated score | m90 | d50 |
 |---|---|---|---|
 | B3, original | 0.126 [0.073, 0.188] | 42 [27, 54] | 33 [27, 38] |
 | B3, Gemini | 0.345 [0.262, 0.438] | 38 [25, 56] | 39 [28, 51] |
@@ -176,7 +176,7 @@ Setup: two "models" share 8 latents and each has 16 private latents, rotated int
 | W_llm, original | 0.564 [0.470, 0.682] | 31 [19, 47] | 107 [91, 142] |
 | W_llm, Gemini | 0.781 [0.710, 0.833] | 14 [10, 15] | 62 [51, 81] |
 
-**Relative excess / self-retention at the fixed cell** (mean over pairs):
+**Relative calibrated score / self-retention at the fixed cell** (mean over pairs):
 
 | mutual kNN | m = 8 | 16 | 32 | 64 | 128 |
 |---|---|---|---|---|---|
@@ -189,7 +189,7 @@ Setup: two "models" share 8 latents and each has 16 private latents, rotated int
 
 **CKA at top-16: what moves** (means over pairs, untruncated → top-16, at the fixed cell):
 
-| | raw CKA | cell null | excess | pairs with a higher excess |
+| | raw CKA | cell null | calibrated score | pairs with a higher calibrated score |
 |---|---|---|---|---|
 | B3, original | 0.383 → 0.312 | 0.131 → 0.012 | 0.251 → 0.300 | 16/16 |
 | B3, Gemini | 0.635 → 0.633 | 0.041 → 0.009 | 0.594 → 0.623 | 16/16 |
@@ -203,17 +203,17 @@ Setup: two "models" share 8 latents and each has 16 private latents, rotated int
 1. **The pilot's mutual kNN picture holds on larger models.**
    - B3 agreement is nearly complete in the top 64 PCs (0.97, self 0.75), survives removing the top 8 (0.91, self 0.67), and is almost gone after removing the top 128 (0.05).
    - It runs above self-retention for the leading PCs and falls to or below it by PC 64-128, so the band is more concentrated than the models' own local structure.
-   - H-T0 holds again: under random coordinates B3 follows self-retention (m = 64: 0.38 / 0.35 original, 0.48 / 0.46 Gemini), and 512 random coordinates keep 90-92% of the excess. Coordinates and directions agree for B3, W_llm and A.
+   - H-T0 holds again: under random coordinates B3 follows self-retention (m = 64: 0.38 / 0.35 original, 0.48 / 0.46 Gemini), and 512 random coordinates keep 90-92% of the calibrated score. Coordinates and directions agree for B3, W_llm and A.
 2. **The CKA gain is a falling null, not more agreement.**
-   - Top-16 raises the max-cell excess in every group, and the gain exceeds the 95% quantile of the null of the max over m in all 60 non-shuffled pairs. That test only calibrates selection at zero alignment, and it does not say what moved.
+   - Top-16 raises the max-cell calibrated score in every group, and the gain exceeds the 95% quantile of the null of the max over m in all 60 non-shuffled pairs. That test only calibrates selection at zero alignment, and it does not say what moved.
    - Mean raw CKA at the fixed cell does not rise in any group. The tail contributes chance-level CKA: D_shuffle, with nothing shared, drops from 0.067 to 0.010.
    - The null-of-the-max statistic exaggerates this further, because it subtracts the worst layer pair's null from the best pair's score: W_vit gains +0.11 at the best cell and −0.005 at the fixed cell.
    - So untruncated CKA at n = 1024 carries a large dimension-dependent chance level (mean 0.13 for B3 original at the fixed cell). That is a reason to prefer calibrated or debiased CKA, not evidence that some dimensions degrade alignment.
-   - The top-PC location does hold at the fixed cell: removing the top 8 leaves 0.32 of B3 original's excess (self 0.58) against 0.91 for mutual kNN, the 10× band difference between the measures seen in d50 (3-4 vs 33-39).
+   - The top-PC location does hold at the fixed cell: removing the top 8 leaves 0.32 of B3 original's calibrated score (self 0.58) against 0.91 for mutual kNN, the 10× band difference between the measures seen in d50 (3-4 vs 33-39).
 3. **H-T1: right direction, negligible size.** Cross-modal mutual kNN peaks below full size (k* median 256) and W_llm keeps rising (k* = full), as predicted, but the peak gains at most 0.009 (B3 Gemini; 14 of 32 B3 pairs exceed the null's 95% quantile). A fixed m = 16 lowers mutual kNN in all 60 pairs. Dropping the tail does not denoise neighbourhoods.
 4. **No hidden shared band.** The synthetic `shared_tail` case (invisible untruncated, 0.49 after removing the private PCs) has no real counterpart: no pair goes from invisible to large when leading PCs are removed. The largest rises are SigLIP's (finding 8).
 5. **H-T2 not supported: Gemini changes the level, not the band.**
-   - B3 excess rises 2.7× (0.126 → 0.345) while its relative curves barely move (top-16: 0.68 vs 0.71; remove 32: 0.52 vs 0.52). k* is unchanged. d50 rises only from 33 to 39 (15/16 pairs), m90 falls from 42 to 38.
+   - B3 calibrated score rises 2.7× (0.126 → 0.345) while its relative curves barely move (top-16: 0.68 vs 0.71; remove 32: 0.52 vs 0.52). k* is unchanged. d50 rises only from 33 to 39 (15/16 pairs), m90 falls from 42 to 38.
    - W_llm goes the other way: Gemini narrows the band (d50 107 → 62, 0/6 pairs wider; m90 31 → 14), and in absolute terms the tail holds less (remove 128: 0.260 → 0.197). Gemini captions concentrate LLM geometry (top-8 self-retention 0.32 → 0.48).
 6. **H-T3 not supported.** Across the 8× LLM size range d50 moves from 31 to 34 (original) and 38 to 41 (Gemini), and m90 is flat. The ViT matters more than its size: the largest (DINOv2-g) has the lowest m90 (29 vs 51 for CLIP ViT-H).
 7. **The narrow band is not specific to cross-modal pairs.** B1 (same LLM, different captions) has the same band as B3 and A (d50 33-46). Only W_llm, the same text through different LLMs, reaches deep into the spectrum. W_vit is narrow, but its own local structure is too (remove 8: 0.45 / 0.25) and its best cells are early layers, so its band is not comparable.
@@ -225,11 +225,11 @@ Setup: two "models" share 8 latents and each has 16 private latents, rotated int
 
 **Caveats:**
 
-- n = 1024. The CKA chance level and all excess values depend on it.
-- Excess is a difference, not a normalised score, so relative curves compare different null levels.
+- n = 1024. The CKA chance level and all calibrated score values depend on it.
+- Calibrated score is a difference, not a normalised score, so relative curves compare different null levels.
 - Pairs share models, so pair counts are not independent evidence, and H-T3 has only 4 LLM sizes.
 - m is absolute and both models are truncated with the same m.
-- m90 for CKA is censored at the lowest m (2), and CKA m90 / d50 use the max-cell excess, so read CKA from the fixed-cell tables.
+- m90 for CKA is censored at the lowest m (2), and CKA m90 / d50 use the max-cell calibrated score, so read CKA from the fixed-cell tables.
 - Two draws of coordinates and one of directions.
 - The fixed cell is picked on the untruncated data, which favours the untruncated point slightly.
 
@@ -259,7 +259,7 @@ uv run python experiments/exp-019-truncation/truncate.py real --root results/act
 uv run python experiments/exp-019-truncation/plot.py --root results/exp-019-truncation/pilot
 ```
 
-Figures: `fig_excess` (excess against m) and `fig_retention` (relative to untruncated, with self-retention dashed). Both show the mean over the pairs of each group with a min..max band. `summary.md` lists every value and the per-pair k*.
+Figures: `fig_excess` (calibrated score against m) and `fig_retention` (relative to untruncated, with self-retention dashed). Both show the mean over the pairs of each group with a min..max band. `summary.md` lists every value and the per-pair k*.
 
 ## Sources
 

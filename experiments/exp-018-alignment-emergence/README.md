@@ -4,7 +4,7 @@
 
 ## Results (pilot, 2026-11-05)
 
-Run: 4 series x 14 checkpoints, Gemini captions only (volume space), 336 pairs, 200 permutations, RTX PRO 4500, self-terminated with exit 0. All numbers are calibrated excess at the best cell, n = 10240 unless stated.
+Run: 4 series x 14 checkpoints, Gemini captions only (volume space), 336 pairs, 200 permutations, RTX PRO 4500, self-terminated with exit 0. All numbers are calibrated scores at the best cell, n = 10240 unless stated.
 
 1. **Seeds agree.** Every curve of the `-seed1` replica lies within ~0.01 of the original. Seed spread is far below the change over training.
 2. **Step 0 is already half way.** A random-init Pythia, mean-pooled, already gives CKA 0.39 against DINOv2-g and 0.67 against pythia-1.4b, and mutual kNN at k = 10 gives 0.10-0.11 against the ViTs. Training roughly doubles the cross-modal values: final mutual kNN at k = 10 is 0.19-0.22 and CKA 0.53-0.70.
@@ -27,7 +27,7 @@ Run: 4 series x 14 checkpoints, Gemini captions only (volume space), 336 pairs, 
 - **The ordering survives a fixed layer but shrinks.** At fixed depth 0.75, Spearman(k, t50) is still -1.00 in 12/12 cells. For the ViT targets the ratio t50(k=10) / t50(k=1000) falls from 1.6-2.0 at the best cell to 1.25-1.5 at fixed depth (e.g. 160m x DINOv2: 1.63 to 1.28; 410m x DINOv2: 1.85 to 1.36). For the pythia-1.4b target it does not shrink (1.3-1.6 to 1.2-1.9). All t50 fall in steps ~480-2400, where the grid has only 4 points (512, 1000, 2000, 4000).
 - **The ViT onset follows cumulative learning rate, not tokens.** Configs (EleutherAI/pythia `models/160M`, `models/410M`): Adam, lr 6e-4 vs 3e-4, 1% warmup, cosine decay, 143000 steps. Best cell, k = 10, x ViT: t50 is 1205-1281 steps (160m) vs 1660-1757 steps (410m), but the cumulative LR at t50 is 0.30-0.33 vs 0.27-0.30. The collapse is weaker at k = 1000 (0.10-0.13 vs 0.08-0.09) and absent for the pythia-1.4b target (0.39-0.40 vs 0.48-0.50). Two LR values only, so suggestive. Tokens are therefore not an identified clock in this series.
 
-**Update from [exp-021](../exp-021-lexical-floor/README.md):** step 0 is reproduced by a Gaussian table with no network, and the same word-count kernel falls from CKA 0.41 on Gemini captions to 0.06 on original captions. TF-IDF alone reaches CKA 0.60 and k = 10 excess 0.186 against DINOv2. Read every curve here as Gemini-caption-specific until the series is run on original captions.
+**Update from [exp-021](../exp-021-lexical-floor/README.md):** step 0 is reproduced by a Gaussian table with no network, and the same word-count kernel falls from CKA 0.41 on Gemini captions to 0.06 on original captions. TF-IDF alone reaches CKA 0.60 and k = 10 calibrated score 0.186 against DINOv2. Read every curve here as Gemini-caption-specific until the series is run on original captions.
 
 **Gate:**
 - **Condition 1 passes** (a large change, far above seed spread).
@@ -103,7 +103,7 @@ The clean comparison is within one measure family across neighbourhood scale: mu
 
 **Readouts**
 
-1. Calibrated excess vs tokens, per measure and per k, with bootstrap bands over samples and the spread over two seeds.
+1. Calibrated score vs tokens, per measure and per k, with bootstrap bands over samples and the spread over two seeds.
 2. Onset tokens t25 / t50 / t75: tokens at which progress (e(t) - e(step 0)) / (e(final) - e(step 0)) reaches 25 / 50 / 75%, log-linear interpolation, with a 95% bootstrap CI over samples for mutual kNN. A curve whose total change has a CI including 0 gets no onset. The ordering test: Spearman of t50 against k.
 3. Alignment vs LM loss, both sizes on one plot (H-loss).
 4. The same curves for LLM x LLM (within-modality emergence).

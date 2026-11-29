@@ -9,7 +9,7 @@
 
 ## Word classes
 
-n = 10240 WIT images. Excess over the exact null, best of the ViT's last 3 stored layers. Tables: `words_summary.md`; figure: `fig_words.png`. The all-words kernel reproduces exp-022's floor independently (k = 10 0.186, CKA 0.61, DINOv2, Gemini).
+n = 10240 WIT images. Calibrated score, best of the ViT's last 3 stored layers. Tables: `words_summary.md`; figure: `fig_words.png`. The all-words kernel reproduces exp-022's floor independently (k = 10 0.186, CKA 0.61, DINOv2, Gemini).
 
 | Kernel, DINOv2 | Gemini k = 10 | Gemini k = 1000 | Gemini CKA | Original k = 10 | Original CKA |
 |---|---:|---:|---:|---:|---:|
@@ -25,8 +25,8 @@ CLIP agrees in direction (Gemini: nouns 0.187 and 0.530 vs all words 0.176 and 0
 1. **On Gemini captions the floor is a noun floor.** Nouns are 27% of tokens, and alone they beat all words on every measure, for both ViTs. Removing them cuts k = 10 by two thirds (0.185 to 0.060). Larger LMs' deep layers reach 0.234-0.280 and CKA 0.713-0.778 (exp-022), so the gap above words narrows but stays.
 2. **Function words only add noise for neighbours.** They are 41% of tokens. Removing them raises k = 1000 from 0.236 to 0.392, matching exp-022's no-stopword result.
 3. **Original captions lean on names too.** Nouns and proper nouns reach about the same k = 10 (0.021, 0.019), and removing either drops all words from 0.039 to 0.021-0.024. So a name-heavy caption set has a different floor from a descriptive one.
-4. **CKA is coarse: few words can drive it.** The 36-word medium lexicon has 1.2% of original-caption tokens and 9091 captions without one, yet excess CKA is 0.136 on DINOv2 with k = 10 at 0.002. Its controls score 0.006-0.013. DINOv2's types show why: maps (772 images at K = 5), documents and diagrams form their own clusters. This is the coarse structure a global kernel measure rewards.
-   - **Not a claim that these words beat all words:** raw CKA is 0.141 vs 0.178, and excess favours the sparse kernel through its much lower null (0.005 vs 0.066). It is also the best cell of 3, and weaker for CLIP (0.053; all words 0.104).
+4. **CKA is coarse: few words can drive it.** The 36-word medium lexicon has 1.2% of original-caption tokens and 9091 captions without one, yet calibrated score CKA is 0.136 on DINOv2 with k = 10 at 0.002. Its controls score 0.006-0.013. DINOv2's types show why: maps (772 images at K = 5), documents and diagrams form their own clusters. This is the coarse structure a global kernel measure rewards.
+   - **Not a claim that these words beat all words:** raw CKA is 0.141 vs 0.178, and calibrated score favours the sparse kernel through its much lower null (0.005 vs 0.066). It is also the best cell of 3, and weaker for CLIP (0.053; all words 0.104).
 5. **Colour, spatial and lighting words do not stand out.** On Gemini, none clearly beats its controls: k = 10 at or near control level, CKA below it. Removing any moves all measures by under 0.005. Captions dense in visual description gain little from these words specifically.
 6. **LMs track nouns at every depth, and move off function words.** Against Pythia-410M, nouns are steady at k = 10 (0.242 first, 0.236 last) and rise in CKA (0.636 to 0.681), while function words fall (k = 10 0.050 to 0.025; CKA 0.520 to 0.410). LLaMA-13B shows the same. The function-word kernel has CKA 0.52 with LM layer 0 but 0.30 with DINOv2, so part of layer 0's variance has nothing to do with images.
 
@@ -41,9 +41,9 @@ CLIP agrees in direction (Gemini: nouns 0.187 and 0.530 vs all words 0.176 and 0
 
 n = 10240. Types are k-means clusters of a ViT's last layer, and each ViT is scored on the other's types. Curves: Pythia 160M and 410M, two seeds each (bands: 4 runs x 2 ViTs). Null: pairing broken, 10 permutations, Pythia-410M and TF-IDF. Tables for K = 5, 20, 100: `typed_summary.md`; figure at K = 20: `fig_types.png`.
 
-**The chance level of the between-type part is high (K = 20: 0.36-0.52; K = 5: about 0.7), because both kernels are built on the same K groups, so the comparison is effectively on K points. Raw between-type CKA should not be read on its own.** Everything below on it is excess over that null.
+**The chance level of the between-type part is high (K = 20: 0.36-0.52; K = 5: about 0.7), because both kernels are built on the same K groups, so the comparison is effectively on K points. Raw between-type CKA should not be read on its own.** Everything below on it is calibrated score over that null.
 
-Gemini captions, K = 20, Pythia-410M last layer vs words and larger LMs, excess over null, DINOv2 / CLIP:
+Gemini captions, K = 20, Pythia-410M last layer vs words and larger LMs, calibrated score, DINOv2 / CLIP:
 
 | Measure | Step 0 | Final | TF-IDF | Larger LMs, last layer |
 |---|---:|---:|---:|---:|
@@ -69,7 +69,7 @@ Larger LMs use Pythia-410M's null.
 - **Between-type share is not all alignment.** Its null is near zero, so it is image-related, but a jump could partly be early loss of dimensions in deep layers, which was not measured.
 - **Types depend on the ViT and on K.** DINOv2 and CLIP agree poorly on types (adjusted Rand 0.12-0.13), and DINOv2's largest cluster holds 6519 of 10240 at K = 5. Results hold on both ViTs, but the type definitions are not ground truth.
 - **Few runs, small models.** Two sizes and two seeds; only finished checkpoints for larger LMs; ViTs are final only, so this is language-side emergence. Null is 10 permutations on one model, and larger LMs borrow it.
-- **Parts do not add up.** Between and within CKA are separate normalised scores, not shares of total CKA. Excess also has unequal room: between-type CKA can gain only about 0.6 above its null.
+- **Parts do not add up.** Between and within CKA are separate normalised scores, not shares of total CKA. Calibrated score also has unequal room: between-type CKA can gain only about 0.6 above its null.
 
 ## Commands
 

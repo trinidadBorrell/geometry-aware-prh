@@ -22,7 +22,7 @@ From `reports/Embedding layer alignment with vision.md`, Gemini captions. Falsif
 
 ## Results
 
-Numbers are excess over the permutation null at the best target layer unless marked as scores. Null means come from 30 permutations, enough for means, not for small p-values. Table seeds differ by up to 0.008 in CKA, so smaller differences are noise.
+Numbers are calibrated scores at the best target layer unless marked as scores. Null means come from 30 permutations, enough for means, not for small p-values. Table seeds differ by up to 0.008 in CKA, so smaller differences are noise.
 
 **1. Step 0 is word counts, for the vision targets.** A simulated Gaussian table with no network reproduces the real step-0 model:
 
@@ -32,17 +32,17 @@ Numbers are excess over the permutation null at the best target layer unless mar
 | CLIP | 0.303-0.311 / 0.308-0.312 | 0.306 / 0.311 | 0.096-0.097 / 0.096 |
 | pythia-1.4b | 0.671-0.678 / 0.682-0.695 | 0.656 / 0.666 | 0.316-0.317 / 0.316 |
 
-- **Controls:** one fresh random vector per caption gives excess 0.000 on CKA and on mutual kNN at every k. Caption length alone gives CKA excess 0.010-0.026.
+- **Controls:** one fresh random vector per caption gives calibrated score 0.000 on CKA and on mutual kNN at every k. Caption length alone gives CKA calibrated score 0.010-0.026.
 - **Open:** on pythia-1.4b, real step-0 CKA sits 0.01-0.03 above the Gaussian table. This is probably why the 0.72 extrapolation overshot; the cause is unknown. CKA between real layer 0 and the exact kernel is 0.91, below the 0.96-0.97 expected from the width formula.
 
-**2. Width saturates as predicted.** Random table against DINOv2, with the exact kernel at 0.415 (CKA score) and 0.119 (mutual 10-NN excess):
+**2. Width saturates as predicted.** Random table against DINOv2, with the exact kernel at 0.415 (CKA score) and 0.119 (mutual 10-NN calibrated score):
 
 | d | 64 | 256 | 768 | 1024 | 4096 | 16384 |
 |---|---:|---:|---:|---:|---:|---:|
 | CKA score | 0.303 | 0.366 | 0.395 | 0.403 | 0.414 | 0.416 |
 | Ratio to exact | 0.73 | 0.88 | 0.95 | 0.97 | 1.00 | 1.00 |
 | Formula A(d), measured r_B | 0.69 | 0.89 | 0.96 | 0.97 | 0.99 | 1.00 |
-| Mutual 10-NN excess | 0.040 | 0.083 | 0.105 | 0.109 | 0.118 | 0.120 |
+| Mutual 10-NN calibrated score | 0.040 | 0.083 | 0.105 | 0.109 | 0.118 | 0.120 |
 
 CLIP gives the same ratios within 0.01 for d >= 256. The formula holds within 0.01 for d >= 256 and underpredicts at d = 64. Mutual kNN saturates more slowly than CKA.
 
@@ -58,7 +58,7 @@ Gemini captions were generated from the images and are long, so their word overl
 
 **4. TF-IDF nearly matches trained tables at small k and in CKA, but not at large k.** Gemini captions, final checkpoint, range over 4 Pythia series:
 
-| Excess | TF | TF-IDF | Trained layer 0 | Best deep layer |
+| Calibrated score | TF | TF-IDF | Trained layer 0 | Best deep layer |
 |---|---:|---:|---:|---:|
 | DINOv2 mutual k = 10 | 0.119 | 0.186 | 0.188-0.192 | 0.190-0.218 |
 | DINOv2 mutual k = 100 | 0.177 | 0.240 | 0.290-0.295 | 0.314-0.342 |

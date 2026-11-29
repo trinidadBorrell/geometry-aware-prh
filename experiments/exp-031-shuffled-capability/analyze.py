@@ -9,7 +9,7 @@ Reads, under `--out`:
   - `extract.jsonl`: layer counts of LLMs outside PRH's pool.
 `prh_val/cross_modal.json` gives PRH's LLM and ViT lists and layer counts.
 
-Every score is excess over chance: raw max over layer pairs minus the mean of the null of the max
+Every score is a calibrated score: raw max over layer pairs minus the mean of the null of the max
 (Gröger's Algorithm 2). G = I - S is the alignment that needs word order. It is a difference of
 scores, read for its ranking and trend only: its level is not image-relevant order information
 (the exp-030 toy shows I - S > 0 with none).
@@ -141,8 +141,8 @@ def cube(pairs: dict, llms, lvms, measure: str) -> np.ndarray:
 
 
 def rho_per_vit(x: np.ndarray, ex: np.ndarray, rows=None) -> np.ndarray:
-    """Spearman(x, excess) across LLMs (optionally a subset of rows), one per ViT. `x` is a
-    capability vector [n] or a second excess matrix [n, vits]."""
+    """Spearman(x, calibrated score) across LLMs (optionally a subset of rows), one per ViT. `x` is a
+    capability vector [n] or a second calibrated score matrix [n, vits]."""
     rows = np.arange(ex.shape[0]) if rows is None else np.asarray(rows)
     xs = [x[rows] if x.ndim == 1 else x[rows, j] for j in range(ex.shape[1])]
     return np.array([spearmanr(xs[j], ex[rows, j]).statistic for j in range(ex.shape[1])])
@@ -242,14 +242,14 @@ def main() -> None:
     lines = [
         "# exp-031 summary: alignment with and without word order, and capability",
         "",
-        f"WIT-1024, {len(llms)} LLMs x {len(lvms)} ViTs. Excess = raw max over layer pairs minus "
+        f"WIT-1024, {len(llms)} LLMs x {len(lvms)} ViTs. Calibrated score = raw max over layer pairs minus "
         "the mean of the null of the max (200 permutations). Per ViT across LLMs, then median "
         "(min to max) over ViTs. G = intact minus shuffled: the alignment that needs word order "
         "(read for its ranking and trend; its level is not image-relevant order information).",
         "",
         "## 1. What distinguishes LLMs (no capability axis)",
         "",
-        "Spearman across LLMs, per ViT, between intact excess and its shuffled or order-gain part.",
+        "Spearman across LLMs, per ViT, between intact calibrated score and its shuffled or order-gain part.",
         "",
     ]
     rows = []
@@ -321,7 +321,7 @@ def main() -> None:
     head = ["family", "LLMs"] + [
         f"{'mKNN' if m.startswith('mutual') else 'CKA'} {c}" for m in MEASURES for c in "ISG"
     ]
-    lines += ["## 3. Families (excess, mean over LLMs and ViTs)", "", *table(head, rows)]
+    lines += ["## 3. Families (calibrated score, mean over LLMs and ViTs)", "", *table(head, rows)]
 
     if reext.exists():
         rows = []
@@ -337,7 +337,7 @@ def main() -> None:
             rows.append([name, len(common), float(np.median(d)), float(d.max())])
         lines += [
             "Reproduction: intact re-extracted on this GPU vs the stored PRH features "
-            "(another GPU), |excess difference| over pairs:",
+            "(another GPU), |calibrated score difference| over pairs:",
             "",
             *table(["measure", "LLMs", "median", "max"], rows),
         ]
@@ -364,8 +364,8 @@ def main() -> None:
             "measure",
             "shuffled",
             "pairs with intact > shuffled",
-            "median excess, intact",
-            "median excess, shuffled",
+            "median calibrated score, intact",
+            "median calibrated score, shuffled",
         ],
         rows,
     )
@@ -382,7 +382,7 @@ def main() -> None:
     head = ["LLM", "family", *bench] + [
         f"{'mKNN' if m.startswith('mutual') else 'CKA'} {c}" for m in MEASURES for c in series
     ]
-    lines += ["Per LLM (benchmark scores; mean excess over ViTs):", "", *table(head, rows)]
+    lines += ["Per LLM (benchmark scores; mean calibrated score over ViTs):", "", *table(head, rows)]
 
     lines += ["## 5. Depth of the best LLM layer (relative), median over ViTs", ""]
     rows = []
@@ -456,8 +456,8 @@ def main() -> None:
 
 
 def plot_llms(out: Path, llms, fams, ex) -> None:
-    """Capability-free view: per LLM (grouped by family, ordered by intact excess within a family),
-    mean excess over ViTs for I, S and G; bars = min..max over ViTs."""
+    """Capability-free view: per LLM (grouped by family, ordered by intact calibrated score within a family),
+    mean calibrated score over ViTs for I, S and G; bars = min..max over ViTs."""
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.6), constrained_layout=True)
     fam_order = list(dict.fromkeys(fams))
     for ax, (m, name) in zip(axes, MEASURES.items(), strict=True):
@@ -482,7 +482,7 @@ def plot_llms(out: Path, llms, fams, ex) -> None:
             x, [llms[i].split("/")[-1] for i in order], rotation=60, ha="right", fontsize=7
         )
         ax.set_title(name, fontsize=10)
-        ax.set_ylabel("excess over chance")
+        ax.set_ylabel("calibrated score")
         ax.grid(alpha=0.25, lw=0.5, axis="y")
     axes[0].legend(fontsize=7.5, frameon=False)
     fig.suptitle(
@@ -494,7 +494,7 @@ def plot_llms(out: Path, llms, fams, ex) -> None:
 
 
 def plot(out: Path, llms, fams, ex, bench) -> None:
-    """Rows: measures; columns: benchmarks. Per LLM, mean excess over ViTs against the benchmark
+    """Rows: measures; columns: benchmarks. Per LLM, mean calibrated score over ViTs against the benchmark
     score; band = min..max over ViTs for every series; marker = family."""
     if not bench:
         return
@@ -522,7 +522,7 @@ def plot(out: Path, llms, fams, ex, bench) -> None:
             ax.set_xlabel(BENCHMARKS[b][0], fontsize=8)
             ax.grid(alpha=0.25, lw=0.5)
             if col == 0:
-                ax.set_ylabel("excess over chance")
+                ax.set_ylabel("calibrated score")
     axes[0, 0].legend(fontsize=7, frameon=False, loc="upper left")
     handles = [
         plt.Line2D([], [], color="0.3", marker=MARKERS.get(f, "x"), ls="", label=f)

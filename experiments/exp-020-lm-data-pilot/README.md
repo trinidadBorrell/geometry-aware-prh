@@ -55,7 +55,7 @@ The VLM language models are run on text only (captions, no image tokens). That m
    - linear CKA;
    - ORC given density and density agreement at n = 1024;
    - each cell calibrated with 200 permutations; the best cell against the null of the max; plus a fixed relative depth (0.75) as a selection-free readout.
-4. **Matched-pair contrast.** For each (base, continuation, ViT, caption set): the difference of calibrated excesses, with a paired bootstrap over samples (both models resampled with the same indices; neighbourhoods fixed, as exp-016's CI). Mutual kNN from the per-sample overlaps, CKA recomputed on the resampled rows. Reported at each model's own best cell and at the fixed cell.
+4. **Matched-pair contrast.** For each (base, continuation, ViT, caption set): the difference of calibrated scorees, with a paired bootstrap over samples (both models resampled with the same indices; neighbourhoods fixed, as exp-016's CI). Mutual kNN from the per-sample overlaps, CKA recomputed on the resampled rows. Reported at each model's own best cell and at the fixed cell.
 5. **Context: LLM x LLM agreement between base and continuation.** How far did continued pretraining move the representation at all? A difference in alignment means little if the representation barely changed.
 
 ## Decision gate (written before running)

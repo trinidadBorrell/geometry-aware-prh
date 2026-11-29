@@ -42,7 +42,7 @@ PRH's central evidence is a trend: LLMs that model language better align better 
 
 - **Word-level shuffle:** split on whitespace, permute, re-join, then tokenize. Multi-token words stay whole. The rng is keyed by (seed, row); 96% of captions change (the rest are one word).
 - **Features:** PRH's recipe, also Koepke et al.'s. platonic-rep's `extract_llm_features` loads in bf16, left-pads, and mean-pools over all non-padding tokens, so the BOS is included where the tokenizer adds one. Gemma-2 runs with eager attention, because transformers 4.57's SDPA path drops its attention-logit soft-capping.
-- **Scoring:** exp-023's calibrated path: `geoprh.prh_calibration`, Gröger's Algorithm 2, 200 permutations, max over layer pairs, mutual 10-NN and linear CKA. Excess = raw score minus the mean of the null of the max.
+- **Scoring:** exp-023's calibrated path: `geoprh.prh_calibration`, Gröger's Algorithm 2, 200 permutations, max over layer pairs, mutual 10-NN and linear CKA. Calibrated score = raw score minus the mean of the null of the max.
 - **Capability:** lm-evaluation-harness benchmarks as in Koepke et al. (2026, App. F.1, Table 3), with the harness's default task configurations (`bench.py`; lm-eval 0.4.13, bf16):
 
 | Benchmark | Shots | Score |
@@ -108,12 +108,12 @@ Tables: `summary.md`, `trends.json`; figures `fig_llms.png` (per LLM, no capabil
 
 **1. Most of the level survives shuffling; intact still beats shuffled everywhere.**
 - Intact > shuffled in 255/255 pairs (and 170/170 for PRH's 10 with either seed), on both measures. **P2 holds.**
-- Median excess:
+- Median calibrated score:
   - mutual 10-NN: intact 0.114, shuffled 0.076;
   - CKA: intact 0.218, shuffled 0.144;
   - for reference, the TF-IDF word baseline is 0.035 mutual 10-NN (exp-023).
 
-**2. What distinguishes LLMs is the part that needs order. This needs no capability axis.** Per ViT, across LLMs, the median (min to max) Spearman between intact excess and its order gain G or its shuffled part S:
+**2. What distinguishes LLMs is the part that needs order. This needs no capability axis.** Per ViT, across LLMs, the median (min to max) Spearman between intact calibrated score and its order gain G or its shuffled part S:
 
 | LLMs | measure | rho(I, G) | rho(I, S) | I range (LLM means) | S range |
 |---|---|---|---|---|---|
@@ -124,7 +124,7 @@ Tables: `summary.md`, `trends.json`; figures `fig_llms.png` (per LLM, no capabil
 
 Shuffled, the 15 LLMs (five families, 0.56B-13B) are nearly interchangeable. Intact, they spread out, and the ordering follows the order gain.
 
-**3. Families** (mean excess over LLMs and ViTs, mutual 10-NN; S = seed 0):
+**3. Families** (mean calibrated score over LLMs and ViTs, mutual 10-NN; S = seed 0):
 
 | family | LLMs | I | S | G |
 |---|---|---|---|---|
@@ -139,7 +139,7 @@ Within the newer families, the larger model gains more in G than in S: Qwen2.5 1
 
 **4. Depth:** the best LLM layer moves little between intact and shuffled input (relative depth about 0.7-1.0 in both).
 
-**5. Capability trends: the trend is in the part that needs order.** Per ViT, across LLMs: median Spearman with capability, and median slope (excess per unit of benchmark score). PRH's 10 LLMs:
+**5. Capability trends: the trend is in the part that needs order.** Per ViT, across LLMs: median Spearman with capability, and median slope (calibrated score per unit of benchmark score). PRH's 10 LLMs:
 
 | benchmark | mutual 10-NN rho: I / S / G | slope: I / S / G | CKA rho: I / S / G |
 |---|---|---|---|

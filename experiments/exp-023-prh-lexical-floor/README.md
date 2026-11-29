@@ -60,13 +60,13 @@ Median (min-max) of raw minus the null of the max, 170 pairs:
 
 - All three series pass in 100% of pairs (p < 0.05).
 - **Raw CKA's inflation is confirmed:** TF-IDF raw 0.359 has a null of 0.314. The best layer's raw 0.382 has a null of 0.176.
-- Median ratio to the best layer: TF-IDF 0.31 (mKNN), 0.20 (CKA); no pair reaches the best layer. Excess may understate high-rank word kernels, since unbiased CKA gives 0.26. Word TF-IDF without stopwords gives 0.41 and 0.25, as a sensitivity check.
+- Median ratio to the best layer: TF-IDF 0.31 (mKNN), 0.20 (CKA); no pair reaches the best layer. Calibrated score may understate high-rank word kernels, since unbiased CKA gives 0.26. Word TF-IDF without stopwords gives 0.41 and 0.25, as a sensitivity check.
 - **Capability, after calibration:** mutual kNN keeps its trend (best layer vs 1 - bpb, Spearman 0.93; best minus TF-IDF 0.92). CKA's weakens (0.67; vs params 0.43, range -0.20 to 0.51) and is mostly a gap between families: within bloomz it is not ordered by size (0.203, 0.230, 0.175, 0.185, 0.202) and open_llama and llama are flat.
 - **ViT size:** TF-IDF mKNN rises with size in all 5 families; the best layer does in 3. CKA falls with size for AugReg (best layer 0.231 to 0.167).
 
 ## Above the floor: Gemini vs original captions
 
-Same 10240 WIT images, TF-IDF floor, excess over null, n = 10240 (`gap_d2.py`, `gap_d2.json`). Means over 16 pairs: bloomz-1b7, bloomz-7b1, open_llama_7b, llama-13b x 4 ViTs. Floors use each LM's tokens for DINOv2 and CLIP, Pythia's for MAE and AugReg. This is a level difference, not a decomposition, and pairs share models, so there is no confidence interval.
+Same 10240 WIT images, TF-IDF floor, calibrated score, n = 10240 (`gap_d2.py`, `gap_d2.json`). Means over 16 pairs: bloomz-1b7, bloomz-7b1, open_llama_7b, llama-13b x 4 ViTs. Floors use each LM's tokens for DINOv2 and CLIP, Pythia's for MAE and AugReg. This is a level difference, not a decomposition, and pairs share models, so there is no confidence interval.
 
 | Measure, cell | Floor, orig to Gemini | Deep, orig to Gemini | Deep minus floor, orig to Gemini | Gemini gap larger in |
 |---|---:|---:|---:|---:|

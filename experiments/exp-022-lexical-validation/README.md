@@ -6,7 +6,7 @@ Reviews `reports/lexical_floor_research_implementation_plan.md` and replaces its
 
 ## Phase 2 results (2026-11-06)
 
-Runs: RTX PRO 4000, git `60ce80c` plus uncommitted `phase2.py` and `extract_lm.py` (copies with the outputs). About $4.15 in total across three pods. Tables: `results/exp-022-lexical-validation/phase2/summary.md`; figure: `phase2/fig_phase2.png`. Numbers are excess over the null at n = 10240 and the best ViT layer, unless marked. Pairwise numbers use 50 permutations, for means only.
+Runs: RTX PRO 4000, git `60ce80c` plus uncommitted `phase2.py` and `extract_lm.py` (copies with the outputs). About $4.15 in total across three pods. Tables: `results/exp-022-lexical-validation/phase2/summary.md`; figure: `phase2/fig_phase2.png`. Numbers are calibrated scores at n = 10240 and the best ViT layer, unless marked. Pairwise numbers use 50 permutations, for means only.
 
 **Checks that passed:** shuffled layer 0 equals unshuffled layer 0 (row cosine >= 0.999999); unshuffled open_llama_7b and bloomz-7b1 reproduce exp-016's features (row cosine >= 0.9999 on all layers); shuffle seed 0 vs 1 differ by <= 0.002; ridge recovers the three known synthetic answers.
 
@@ -100,13 +100,13 @@ Ridge from PCA inputs to the ViT's last layer, 5 folds, R^2 (retrieval top-1):
 
 ## Phase 1 results (2026-11-05)
 
-Run: `cpu3g` 8 vCPU, git `60ce80c`, all stages exit 0, 44 min of job time, about $0.26 of pod time. Scoring: `analyze.py`; tables in `results/exp-022-lexical-validation/summary.md`. Numbers are excess over the null at n = 10240 unless marked debiased. Exact null means agreed with 30 real permutations to 3 decimals on all four checked rows.
+Run: `cpu3g` 8 vCPU, git `60ce80c`, all stages exit 0, 44 min of job time, about $0.26 of pod time. Scoring: `analyze.py`; tables in `results/exp-022-lexical-validation/summary.md`. Numbers are calibrated scores at n = 10240 unless marked debiased. Exact null means agreed with 30 real permutations to 3 decimals on all four checked rows.
 
 | Check | Verdict | Result |
 |---|---|---|
 | V1 identity | **Pass** | Frequencies x real table vs stored layer 0: mean row cosine >= 0.999998 on all 5 tables |
 | V2 numerics | **Pass** | 8 stored GPU cells vs exact float64: worst difference 0.00008 |
-| V3 estimator | **Pass** | Debiased within 0.016 of excess. TF < TF-IDF < trained layer 0 for DINOv2. For CLIP TF-IDF is above layer 0 (0.523 vs 0.492-0.500), as it was before debiasing. Debiased values are stable from n = 1024 up; biased TF-IDF is not (0.507 at 1024, 0.613 at 10240) |
+| V3 estimator | **Pass** | Debiased within 0.016 of calibrated score. TF < TF-IDF < trained layer 0 for DINOv2. For CLIP TF-IDF is above layer 0 (0.523 vs 0.492-0.500), as it was before debiasing. Debiased values are stable from n = 1024 up; biased TF-IDF is not (0.507 at 1024, 0.613 at 10240) |
 | V4 selection | **Partial fail** | Split-half selection changes nothing (<= 0.001). Fixed cells do move: DINOv2 CKA at its last layer is TF 0.300, TF-IDF 0.485, Pythia layer 0 0.457-0.467, against 0.411, 0.613, 0.654-0.663 at its mid-layer best. CLIP does not move. So best-cell numbers are dropped from claims |
 | V5 concentration | **Pass** | 25 rows removed, nothing moves > 0.001. Within 19 image-type clusters TF-IDF keeps mutual 10-NN 0.221 and debiased CKA 0.577 (Gemini), 0.048 and 0.097 (original) |
 | V6 template | **Pass** | 0 of 10240 captions carry the JSON wrapper |
@@ -125,7 +125,7 @@ A second float32 bug: exp-021 computed CKA as a float32 matrix-vector product, w
 | TF x pythia-1.4b CKA | 0.691 | 0.712 | The 0.72 prediction **holds** (off by 0.008), not fails |
 | Real step-0 layer 0 x TF CKA | 0.906-0.913 | 0.959-0.968 | Matches the formula (0.957, 0.968) and Gaussian tables (0.956, 0.967) |
 | Gaussian table x pythia-1.4b | 0.656, 0.666 | 0.681, 0.684 (5 seeds) | Real tables (0.671-0.695) are not above Gaussian ones |
-| TF-IDF x DINOv2 CKA excess | 0.600 | 0.613 | Small |
+| TF-IDF x DINOv2 CKA calibrated score | 0.600 | 0.613 | Small |
 | TF-IDF x pythia-1.4b CKA | 0.788 | 0.829 | Small |
 
 Still failed: r_B 68.9 against the inferred 83-97, and mutual 10-NN 0.120 below the predicted 0.127-0.14.
@@ -136,7 +136,7 @@ Still failed: r_B 68.9 against the inferred 83-97, and mutual 10-NN 0.120 below 
 
 Gemini captions, no model, against what trained LMs reach (Pythia 160M / 410M; exp-016's 1.7B-13B LMs):
 
-| Excess | TF | TF-IDF | Binary | Sublinear TF-IDF | Word TF-IDF, no stopwords | Pythia deep | Larger LMs deep |
+| Calibrated score | TF | TF-IDF | Binary | Sublinear TF-IDF | Word TF-IDF, no stopwords | Pythia deep | Larger LMs deep |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | DINOv2 k = 10 | 0.119 | 0.186 | 0.202 | 0.252 | 0.230 | 0.190-0.218 | 0.234-0.280 |
 | DINOv2 k = 1000 | 0.208 | 0.231 | 0.362 | 0.383 | 0.391 | 0.392-0.414 | 0.413-0.446 |
@@ -180,7 +180,7 @@ By the rule below: V1-V3 pass, V4's stated remedy is applied (best-cell numbers 
 |---|---|---|
 | A | Step-0 layer 0 is exactly token frequencies x table | Gaussian table matches against ViTs; one stored score reproduced; CKA with the kernel unexplained (0.91 vs 0.96) |
 | B | On Gemini captions, TF-IDF nearly equals a trained table at k = 10 and in CKA, not at large k | One tokenizer, one idf, best-cell scores |
-| C | On original captions the floor is small | TF CKA excess 0.063, TF-IDF 0.079; trained rows from other models |
+| C | On original captions the floor is small | TF CKA calibrated score 0.063, TF-IDF 0.079; trained rows from other models |
 | D | The trained table carries most of the rise | 4 Pythia series, Gemini only |
 | E | Random depth keeps more vision signal than TF retention predicts | Rough retention calculation |
 
@@ -207,12 +207,12 @@ By the rule below: V1-V3 pass, V4's stated remedy is applied (best-cell numbers 
 |---|---|---|---|
 | **V1 identity** | Download the real input tables (160m and 410m at step 0 and final, 1.4b final). Compute frequencies x table and compare with stored layer-0 features. Also CKA with TF without the clamp shared across layers | Mean row cosine >= 0.999 | Stop and find the bug. Separately explains or fails to explain 0.91 vs 0.96 and the 1.4b miss |
 | **V2 numerics** | Exact float64 CKA vs stored scores: at least 8 cells from exp-016 and exp-018 | Within 0.001 | Recompute affected results |
-| **V3 estimator** | Debiased CKA for every row; 10 disjoint subsets of 1024; nested 2048 / 4096 / 10240 with k scaled to n | Order TF < TF-IDF <= trained layer 0 unchanged; debiased within 0.03 of excess at n = 10240 | Debiased becomes the primary measure and claims B and C are restated |
+| **V3 estimator** | Debiased CKA for every row; 10 disjoint subsets of 1024; nested 2048 / 4096 / 10240 with k scaled to n | Order TF < TF-IDF <= trained layer 0 unchanged; debiased within 0.03 of calibrated score at n = 10240 | Debiased becomes the primary measure and claims B and C are restated |
 | **V4 selection** | Same rows at a fixed cell (vision final layer; LM depth 0.75) and with the cell chosen on half the samples, scored on the other half | Headline rows move <= 0.02 | Drop best-cell numbers from claims |
 | **V5 concentration** | Per-sample overlap distribution; remove near-duplicates; k-means on DINOv2 (20 clusters), score within clusters | Removing duplicates moves rows <= 0.02. Within-cluster TF-IDF mutual 10-NN stays above null by >= 0.03 | Floor is reframed as image-type words, not fine content |
 | **V6 template** | Look at raw caption strings; strip any wrapper; mask the top 10 / 100 / 500 tokens | Stripping moves rows <= 0.02 | Rerun exp-021 on cleaned captions |
 | **V7 definition** | Binary presence; idf from the other half of captions; word-level TF-IDF via scikit-learn, with and without English stopwords; each exp-016 LM's own tokenizer | TF-IDF rows move <= 0.03 | Claim B holds only for that definition, and we say so |
-| **V8 length vs content** | Gemini cut to 12, 25, 50, 100, 200, 400 tokens, by first tokens and by random sample, plus a language check on originals | No pass or fail. At 12 tokens vs original TF-IDF CKA excess: > 0.05 means content, <= 0.02 means length | Decides how the caption effect is described |
+| **V8 length vs content** | Gemini cut to 12, 25, 50, 100, 200, 400 tokens, by first tokens and by random sample, plus a language check on originals | No pass or fail. At 12 tokens vs original TF-IDF CKA calibrated score: > 0.05 means content, <= 0.02 means length | Decides how the caption effect is described |
 | **V9 generality** | TF and TF-IDF against all 4 cached ViTs, the 3 dual-encoder image towers and the random-init ViT | TF-IDF floor present for all 4 ViTs; random ViT no higher than the LLM values (CKA ~0.15 Gemini, ~0.04 original) | Claim is limited to the encoders where it holds |
 | **V10 other families** | Full trajectories from exp-016 `pairs/*.npz`: 4 LLMs x 4 ViTs, both caption sets. Includes trained layer 0 on original captions | No pass or fail. Tests claims C and D without a GPU | Claim D is limited to Pythia |
 | **V11 depth** | TF-IDF retention across step-0 layers, beside TF retention | No pass or fail. Does TF-IDF retention close the gap in claim E? | Then the gap is reweighting, not architecture, as far as this test can tell |

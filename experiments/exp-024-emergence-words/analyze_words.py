@@ -1,6 +1,6 @@
 """exp-024: which word classes carry the TF-IDF floor? Tables and a figure from `words.jsonl`.
 
-Excess is the score minus its exact null, at the target layer where it is largest. A class counts only
+Calibrated score is the score minus its exact null, at the target layer where it is largest. A class counts only
 if it beats frequency-matched random words. Writes `words_summary.md`, `fig_words.*`.
 
     uv run python experiments/exp-024-emergence-words/analyze_words.py --out <dir>
@@ -50,7 +50,7 @@ ONLY, CONTROL, ALL = "#2a78d6", "#52514e", "#eb6834"
 
 
 def excess(r: dict, measure: str) -> np.ndarray:
-    """One excess per target layer."""
+    """One calibrated score per target layer."""
     if measure == "cka":
         return (np.array(r["cka"]) - np.array(r["cka_mu0"])).ravel()
     k = measure[1:]
@@ -92,7 +92,7 @@ def main() -> None:
     lines = [
         "# exp-024 word classes",
         "",
-        "n = 10240 WIT images. Excess over the exact null, best of the target's last 3 stored layers",
+        "n = 10240 WIT images. Calibrated score, best of the target's last 3 stored layers",
         "for ViTs. `controls` is the two frequency-matched random word sets (mean; both shown in the",
         "last column). Empty = captions with no word of the class.",
         "",
@@ -256,7 +256,7 @@ def main() -> None:
             ax.tick_params(colors="#52514e", length=0)
             ax.set_ylim(bottom=0)
             ax.grid(axis="x", visible=False)
-        axes[r, 0].set_ylabel("excess over null")
+        axes[r, 0].set_ylabel("calibrated score")
     h, lab = axes[0, 0].get_legend_handles_labels()
     fig.legend(h, lab, frameon=False, fontsize=8, ncol=3, loc="lower center")
     fig.tight_layout(rect=(0, 0.08, 1, 1))

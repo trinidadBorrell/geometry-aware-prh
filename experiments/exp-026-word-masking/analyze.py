@@ -1,6 +1,6 @@
 """exp-026: alignment across LM depth when word classes are masked. Tables and figures from `rows.jsonl`.
 
-Excess is the score minus its exact null. At each LM layer we take the best of the ViT's 7 stored
+Calibrated score is the score minus its exact null. At each LM layer we take the best of the ViT's 7 stored
 layers. Curves are mean and min..max over LM x ViT pairs, on a common relative-depth grid, since the
 LMs differ in depth. Each condition has its own TF-IDF floor. Writes `summary.md`, `fig_masking_*`.
 
@@ -101,7 +101,7 @@ def main() -> None:
     lines = [
         "# exp-026 word masking",
         "",
-        "n = 10240. Excess over the exact null. `floor`: TF-IDF of the same masked tokens. `gain`: best "
+        "n = 10240. Calibrated score. `floor`: TF-IDF of the same masked tokens. `gain`: best "
         "layer minus floor. Values are means over LM x ViT pairs, and each row gives min-max for the best "
         "layer.",
         "",
@@ -288,7 +288,7 @@ def main() -> None:
                 if r == len(MEASURES) - 1:
                     ax.set_xlabel("LM relative depth (0 = embedding layer)")
                 if c == 0:
-                    ax.set_ylabel(f"{mname}\nexcess over null")
+                    ax.set_ylabel(f"{mname}\ncalibrated score")
                 if r == len(MEASURES) - 1:
                     ax.legend(
                         frameon=False,

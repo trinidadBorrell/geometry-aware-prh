@@ -16,7 +16,7 @@ Exp-024 masked word classes in TF-IDF only. Here the masked captions go through 
   - `nouns`, `nouns_shuf` (Gemini only: 2925 original captions have no nouns);
   - `nonouns`;
   - random controls that remove or keep the same number of words per caption: `ctrl_nofunc`, `ctrl_nonouns`, `ctrl_nouns`.
-- **Measures:** excess over the exact null for mutual kNN (k = 10, 100, 1000) and linear CKA, with PRH preprocessing. At each LM layer we take the best ViT layer. Curves use a relative-depth grid and bands are min..max over pairs.
+- **Measures:** calibrated score for mutual kNN (k = 10, 100, 1000) and linear CKA, with PRH preprocessing. At each LM layer we take the best ViT layer. Curves use a relative-depth grid and bands are min..max over pairs.
 - **Floor:** TF-IDF of the same masked tokens. A shuffled condition shares its base's floor.
 
 ## Results

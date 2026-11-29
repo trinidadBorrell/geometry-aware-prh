@@ -115,7 +115,7 @@ GloVe was considered and dropped: trained layer 0 already plays the role of a wo
 
 - **Data:** D2, n = 10240, original and Gemini captions.
 - **Targets:** DINOv2-g and CLIP-H CLS, 7 stored layers (exp-016).
-- **Measures:** exp-022's `Rep` / `measure`: mutual kNN at k = 10, 30, 100, 300, 1000 and linear CKA, excess over the exact null.
+- **Measures:** exp-022's `Rep` / `measure`: mutual kNN at k = 10, 30, 100, 300, 1000 and linear CKA, calibrated score.
 - **Comparison rows:** the 4 exp-016 LLMs (7 stored layers), and their layer 0.
 - **Selection:** on all images and on two fixed halves (seed 0; k halved there so k / n is unchanged). Headline values choose the configuration (floor variant, kernel dimension and weighting, LLM cell) on half A and score it on half B, for kernels and LLMs alike.
 

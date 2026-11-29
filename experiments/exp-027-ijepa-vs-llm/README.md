@@ -6,7 +6,7 @@
 
 **Summary:** I-JEPA aligns better with LLMs than MAE, as predicted, on every LLM and both datasets. But I-JEPA aligns better with plain word counts by almost the same amount. Across all 19 mean-pooled ViTs, a ViT's alignment with word counts predicts its alignment with LLMs (R² = 0.94 for mutual 10-NN). The objective changes how much caption-nameable content a ViT keeps, mostly in its last blocks. Beyond that, I-JEPA is not special.
 
-All numbers are excess over the null: the exact null mean on D2, and the mean of the null of the max on WIT-1024 (Gröger's Algorithm 2, 200 permutations; every pair p = 0.005). Tables: `summary.md`. Figures: `fig_wit.png`, `fig_floor_scatter.png`, `fig_d2.png`.
+All numbers are calibrated scores: the exact null mean on D2, and the mean of the null of the max on WIT-1024 (Gröger's Algorithm 2, 200 permutations; every pair p = 0.005). Tables: `summary.md`. Figures: `fig_wit.png`, `fig_floor_scatter.png`, `fig_d2.png`.
 
 **Checks, all passed:**
 - **I-JEPA:** 256 patch tokens, no prefix token; `layernorm(hidden_states[-1])` equals `last_hidden_state` exactly.
@@ -123,14 +123,14 @@ I-JEPA ViT-H/14 and MAE ViT-H/14 were both trained on ImageNet-1k with the same 
 ## Data and comparisons
 
 1. **WIT-1024 (PRH's setup):** 10 PRH LLMs (mean-pooled, cached) x I-JEPA 1k / 22k and all 17 PRH ViTs, all mean-pooled (exp-015's cache). PRH preprocessing (q = 0.95 clamp, l2), max over layer pairs, Gröger's Algorithm 2 with 200 permutations (`geoprh.prh_calibration`), mutual kNN (k = 10) and linear CKA. Word TF-IDF floors (with and without stopwords) against each ViT, calibrated the same way.
-2. **D2 (n = 10240, original and Gemini captions):** the 4 exp-016 LLMs (bloomz-1b7, bloomz-7b1, open_llama_7b, llama-13b; 7 stored layers) x the four mean-pooled ViTs plus MAE and DINOv2 CLS. Mutual kNN at k = 10, 100, 1000 and linear CKA, excess over the exact null (exp-022), and floors: token TF-IDF (Pythia tokenizer, as exp-022) and word TF-IDF without stopwords. ViT x ViT pairs among the six for reference.
+2. **D2 (n = 10240, original and Gemini captions):** the 4 exp-016 LLMs (bloomz-1b7, bloomz-7b1, open_llama_7b, llama-13b; 7 stored layers) x the four mean-pooled ViTs plus MAE and DINOv2 CLS. Mutual kNN at k = 10, 100, 1000 and linear CKA, calibrated score (exp-022), and floors: token TF-IDF (Pythia tokenizer, as exp-022) and word TF-IDF without stopwords. ViT x ViT pairs among the six for reference.
    - **Readouts:** best cell, and the fixed last x last cell (exp-022 V4: best cells are selected on the same samples).
 
 ## Predictions (written before the run)
 
 | | Prediction | Falsified if |
 |---|---|---|
-| P1 (primary) | I-JEPA 1k > MAE (both mean-pooled) in calibrated mutual kNN against LLMs | I-JEPA is not above MAE for at least 8 of 10 LLMs on WIT-1024, or for at least 7 of the 8 D2 cells (4 LLMs x 2 caption sets) at k = 10 excess |
+| P1 (primary) | I-JEPA 1k > MAE (both mean-pooled) in calibrated mutual kNN against LLMs | I-JEPA is not above MAE for at least 8 of 10 LLMs on WIT-1024, or for at least 7 of the 8 D2 cells (4 LLMs x 2 caption sets) at k = 10 calibrated score |
 | P2 | Same direction for CKA | Same rule, CKA |
 | P3 | I-JEPA 1k < DINOv2-g (mean-pooled) for most LLMs | I-JEPA above DINOv2 for 6 or more of 10 LLMs on WIT-1024 |
 | P4 | I-JEPA 22k >= I-JEPA 1k | 22k below 1k for 6 or more of 10 LLMs (weak prediction) |

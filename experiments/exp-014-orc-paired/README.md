@@ -181,8 +181,8 @@ the same relative depth. Output `k_sweep/k_sweep.json`.
 | median ORC - flat torus | +0.50 to +0.76 | +0.50 to +0.74 | +0.29 to +0.51 | +0.15 to +0.28 | +0.08 to +0.17 | +0.04 to +0.18 |
 
 All four models are far more locally clustered than uniform sampling at small scales; the
-excess fades steadily and is mostly gone by k ~ 100 (10% of the data). The early LLaMA layer
-keeps the largest excess at large k (+0.17 to +0.18). The curves are similar across models and
+calibrated score fades steadily and is mostly gone by k ~ 100 (10% of the data). The early LLaMA layer
+keeps the largest calibrated score at large k (+0.17 to +0.18). The curves are similar across models and
 modalities, so this measures the scale of the data's clustering and density heterogeneity (its
 "granularity"), not a curvature radius: exp-011 / exp-013 showed smooth curvature moves ORC by
 ~0.1 at k = 10 and ~0 at large k.

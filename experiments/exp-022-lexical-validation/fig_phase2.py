@@ -129,7 +129,7 @@ def main() -> None:
             if r == 0:
                 ax.set_title(title, fontsize=9, loc="left", color="#0b0b0b")
             if c == 0:
-                ax.set_ylabel(f"{name}\nexcess over null")
+                ax.set_ylabel(f"{name}\ncalibrated score")
             if r == 1:
                 ax.set_xlabel("LM relative depth (0 = embedding layer)")
             ax.set_ylim(bottom=0)

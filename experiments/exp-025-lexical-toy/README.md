@@ -14,7 +14,7 @@ Exact bag-of-words cosines beside a random 2-layer tanh encoder that sees only t
 
 1000 scenes, 5 seeds. 8 attributes a caption can mention and 8 it never mentions, 6 values each. A caption names m attributes plus 3 Zipf-distributed function words per content word.
 
-Excess at m = 1, 2, 4, 8:
+Calibrated score at m = 1, 2, 4, 8:
 
 | Kernel | 10-NN | CKA |
 |---|---:|---:|

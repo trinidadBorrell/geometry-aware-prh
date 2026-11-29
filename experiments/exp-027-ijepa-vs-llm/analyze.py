@@ -1,6 +1,6 @@
 """exp-027: tables and figures from `d2_rows.jsonl` (score_d2.py) and `wit_rows.jsonl` (wit.py).
 
-All numbers are excess over the null: score minus the exact null mean (D2) or minus the mean of the
+All numbers are calibrated scores: score minus the exact null mean (D2) or minus the mean of the
 null of the max (WIT-1024, Gröger's Algorithm 2). Writes `summary.md`, `fig_wit.png`, `fig_d2.png`.
 
     uv run python experiments/exp-027-ijepa-vs-llm/analyze.py --out results/exp-027-ijepa-vs-llm
@@ -45,7 +45,7 @@ def load(path: Path) -> list[dict]:
 
 
 def excess(r: dict, m: str, k: str | None) -> np.ndarray:
-    """[L_set, L_vit] excess over the exact null."""
+    """[L_set, L_vit] calibrated score."""
     if m == "cka":
         return np.array(r["cka"]) - np.array(r["cka_mu0"])
     return np.array(r["knn"][k]) - r["knn_mu0"][k]
@@ -101,7 +101,7 @@ def d2_vitvit(rows: list[dict]) -> list[str]:
     vv = {(r["target"], names[r["set"]]): r for r in rows if r["kind"] == "vit"}
     keys = [t for t in [*MAIN, "mae_cls", "dino_cls"] if any(k[0] == t for k in vv)]
     out = [
-        "\n### D2, ViT x ViT (best cell, excess): mutual 10-NN / CKA\n",
+        "\n### D2, ViT x ViT (best cell, calibrated score): mutual 10-NN / CKA\n",
         "| | " + " | ".join(LABEL[k] for k in keys) + " |",
         "|" + "---|" * (len(keys) + 1),
     ]
@@ -140,7 +140,7 @@ def wit_tables(rows: list[dict]) -> tuple[list[str], dict]:
         summary.append(rec)
     summary.sort(key=lambda r: -r["mknn"][0])
     out = [
-        "\n### WIT-1024, every ViT mean-pooled: excess over the null of the max, mean (min-max) over LLMs\n",
+        "\n### WIT-1024, every ViT mean-pooled: calibrated score, mean (min-max) over LLMs\n",
         "| ViT | pool | LLMs | mutual 10-NN | CKA | word floor 10-NN | word floor CKA | "
         "10-NN above floor | CKA above floor | max p |",
         "|---|---|---|---|---|---|---|---|---|---|",
@@ -285,7 +285,7 @@ def fig_wit(wit: dict, path: Path) -> None:
             fl = r.get(f"{short}_word_tfidf_nostop")
             if fl is not None:
                 ax.plot(fl, i, "|", ms=10, mew=2, color="#52514e")
-        ax.set_title(f"{title}, excess over the null", loc="left", fontsize=11)
+        ax.set_title(f"{title}, calibrated score", loc="left", fontsize=11)
         ax.grid(axis="x", color="#e6e5e0", lw=0.8)
         ax.set_axisbelow(True)
         for s in ("top", "right", "left"):
@@ -335,12 +335,12 @@ def fig_scatter(wit: dict, path: Path) -> None:
                     color="#52514e",
                 )
         ax.set_title(f"{title}: linear fit R² = {r2:.2f}", loc="left", fontsize=10)
-        ax.set_xlabel("word TF-IDF floor (excess)")
+        ax.set_xlabel("word TF-IDF floor (calibrated score)")
         ax.grid(color="#e6e5e0", lw=0.8)
         ax.set_axisbelow(True)
         for s in ("top", "right"):
             ax.spines[s].set_visible(False)
-    axes[0].set_ylabel("LLM alignment (excess), mean over 10 LLMs")
+    axes[0].set_ylabel("LLM alignment (calibrated score), mean over 10 LLMs")
     fig.suptitle(
         "WIT-1024, one dot per mean-pooled ViT (bar = min..max over 10 LLMs; gray = PRH pool)",
         fontsize=10,
@@ -380,7 +380,7 @@ def fig_d2(rows: list[dict], path: Path) -> None:
             if row == 1:
                 ax.set_xlabel("ViT relative depth")
             if col == 0:
-                ax.set_ylabel("excess over the null")
+                ax.set_ylabel("calibrated score")
     axes[0, 0].legend(fontsize=8, frameon=False)
     fig.suptitle(
         "D2 (n = 10240): best LLM layer at each ViT layer; line = mean, band = min..max over 4 LLMs; "

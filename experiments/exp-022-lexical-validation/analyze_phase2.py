@@ -120,7 +120,7 @@ def main() -> None:
         return g
 
     # 2. Token shuffle
-    lines += ["## Token shuffle within captions (excess, best target layer)", ""]
+    lines += ["## Token shuffle within captions (calibrated score, best target layer)", ""]
     rows = []
     for g in sorted((g for g in grids if g["group"] == "SHUF"), key=lambda x: x["a"]):
         stem, cap = g["a"].rsplit("__", 1)
@@ -155,7 +155,7 @@ def main() -> None:
     lines += table(head, rows)
 
     # 3. Factorial
-    lines += ["## Table x blocks factorial (Pythia, excess at best target layer, by LM layer)", ""]
+    lines += ["## Table x blocks factorial (Pythia, calibrated score at best target layer, by LM layer)", ""]
     rows = []
     for short, repo in (("160m", "pythia-160m"), ("410m", "pythia-410m")):
         for caption in ("gemini", "orig"):

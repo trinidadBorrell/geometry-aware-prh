@@ -222,8 +222,8 @@ def part2(out: Path, n: int) -> list[dict]:
     plt.rcParams.update({"grid.color": "#e6e5e0", "grid.linewidth": 0.6})
     fig, axes = plt.subplots(1, 3, figsize=(12, 3.9))
     panels = (
-        ("knn_excess", "Mutual kNN, k = 10, excess over chance"),
-        ("cka_excess", "Linear CKA, excess over null"),
+        ("knn_excess", "Mutual kNN, k = 10, calibrated score"),
+        ("cka_excess", "Linear CKA, calibrated score"),
     )
 
     def pick(series, field):
