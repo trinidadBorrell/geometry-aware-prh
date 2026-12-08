@@ -78,6 +78,164 @@ def compute_score(x_feats, y_feats, metric="mutual_knn", topk=10, dist=None, nor
     return alignment_scores, null_max
 
 
+# ---------------------------------------------------------------------------------------------
+# Held-out layer selection and fixed-depth layer control for mutual_knn_all_k
+#
+# Neighbors are always found among all N items, so curves stay on the same N as the full-sample
+# run. Only the
+# QUERY items are split: each split assigns half of the items to group A and the rest to group B,
+# and the mutual-kNN curve is averaged over the queries of each group separately.
+# A layer pair is selected on one half (largest area under NC = mean_k (raw - k/(N-1)), the same
+# rule as the in-sample selection) and its curve is read on the other half; both directions, for
+# every split. As a selection-free control, layers at fixed relative depths are also scored.
+# The null is the closed form k/(N-1) (exact for a uniform permutation), so no permutations run.
+# ---------------------------------------------------------------------------------------------
+
+def mutual_knn_all_k_grouped(feats_A, feats_B, groups, chunk=512):
+    """
+    Mutual-kNN overlap for every k = 1..N-1, averaged separately over several sets of query items.
+    Args:
+        feats_A, feats_B: (N, D_a), (N, D_b) L2-normalized features of the same N items
+        groups: (G, N) 0/1 tensor; row g marks the query items averaged into group g
+    Returns:
+        (G, N-1) float64 tensor; entry [g, k-1] is the mean over queries i in group g of
+        |kNN_A(i) ∩ kNN_B(i)| / k. With a single all-ones group this equals
+        AlignmentMetrics.mutual_knn_all_k.
+    """
+    n = feats_A.shape[0]
+    device = feats_A.device
+    groups = groups.to(device=device, dtype=torch.float64)
+    total = torch.zeros(groups.shape[0], n + 1, dtype=torch.float64, device=device)  # index = k
+    ones = torch.ones(1, dtype=torch.int32, device=device)
+
+    def ranks(feats, rows):
+        # rank 1 = nearest neighbor; the item itself is forced to rank N
+        sim = feats[rows] @ feats.T
+        b = rows.shape[0]
+        sim[torch.arange(b, device=device), rows] = float("-inf")
+        order = sim.argsort(dim=1, descending=True, stable=True)
+        r = torch.empty_like(order)
+        r.scatter_(1, order, torch.arange(1, n + 1, device=device).expand(b, n).contiguous())
+        return r
+
+    for s in range(0, n, chunk):
+        rows = torch.arange(s, min(s + chunk, n), device=device)
+        m = torch.maximum(ranks(feats_A, rows), ranks(feats_B, rows))   # item is in both top-k iff m <= k
+        counts = torch.zeros(rows.shape[0], n + 1, dtype=torch.int32, device=device)
+        counts.scatter_add_(1, m, ones.expand_as(m).contiguous())
+        overlap = counts.cumsum(dim=1).to(torch.float64)                 # (b, n+1): overlap at each k
+        total += groups[:, rows] @ overlap
+
+    k = torch.arange(1, n, device=device, dtype=torch.float64)
+    return total[:, 1:n] / (groups.sum(dim=1, keepdim=True) * k)
+
+
+def heldout_layer_selection(x_feats, y_feats, n_splits=10, seed=0, depths=(0.5, 0.75, 1.0),
+                       later_layers=False, normalize=True):
+    """
+    Args:
+        x_feats, y_feats: N x L x D tensors or lists of N x D tensors (one per layer); axis 0 of the
+                          outputs follows x_feats, as in compute_score
+        n_splits: number of random half splits of the query items
+        depths: relative depths for the selection-free check; depth d uses layer round(d * (L-1))
+        later_layers: if True, selection is restricted to cells with relative depth > 0.5 on both
+                      sides (same rule as compute_score). Curves are computed for every cell.
+    Returns a dict (all numpy):
+        scores:            (Lx, Ly, N-1) full-sample mutual kNN, identical to mutual_knn_all_k
+        area_halves:       (Lx, Ly, 2*n_splits) area under NC for each half; half 2s is A of split s,
+                           half 2s+1 is B
+        selectable:        (Lx, Ly) bool, cells the selection may choose
+        split_masks:       (2*n_splits, N) bool query masks
+        cell_full:         (2,) cell chosen on all items (in-sample selection)
+        cells_heldout:     (n_splits, 2, 2) cell chosen on half h of split s ...
+        curves_heldout:    (n_splits, 2, N-1) ... and its curve on the OTHER half
+        curves_selfhalf:   (n_splits, 2, N-1) ... and its curve on the half it was chosen on
+        depths, cells_depth (D, 2), curves_depth (D, N-1): fixed-relative-depth control cells, all items
+    """
+    if isinstance(x_feats, torch.Tensor):
+        x_feats = [x_feats[:, i, :] for i in range(x_feats.shape[1])]
+    if isinstance(y_feats, torch.Tensor):
+        y_feats = [y_feats[:, j, :] for j in range(y_feats.shape[1])]
+
+    def prep(f):
+        return F.normalize(f, p=2, dim=-1) if normalize else f
+
+    Lx, Ly = len(x_feats), len(y_feats)
+    n = x_feats[0].shape[0]
+    q = np.arange(1, n) / (n - 1)                                        # exact null mean
+
+    g = torch.Generator().manual_seed(seed)
+    masks = torch.zeros(2 * n_splits, n, dtype=torch.bool)
+    for s in range(n_splits):
+        perm = torch.randperm(n, generator=g)
+        masks[2 * s, perm[: n // 2]] = True
+        masks[2 * s + 1, perm[n // 2:]] = True
+    sizes = masks.sum(dim=1).double().numpy()
+
+    selectable = np.ones((Lx, Ly), dtype=bool)
+    if later_layers:
+        selectable[: Lx // 2 + 1, :] = False
+        selectable[:, : Ly // 2 + 1] = False
+
+    curves = np.full((Lx, Ly, 2 * n_splits, n - 1), np.nan, dtype=np.float32)
+    for i in tqdm(range(Lx), desc="held-out layer selection", leave=False):
+        xi = prep(x_feats[i])
+        for j in range(Ly):
+            curves[i, j] = mutual_knn_all_k_grouped(xi, prep(y_feats[j]), masks).cpu().numpy()
+
+    # the two halves of any split cover all items, so split 0 gives the full-sample curve
+    scores = (curves[:, :, 0] * sizes[0] + curves[:, :, 1] * sizes[1]) / n
+    area = np.mean(curves - q, axis=-1)                                  # (Lx, Ly, 2S)
+    area_full = np.where(selectable, np.mean(scores - q, axis=-1), -np.inf)
+
+    def pick(a):
+        return np.unravel_index(np.argmax(np.where(selectable, a, -np.inf)), a.shape)
+
+    cells_heldout = np.zeros((n_splits, 2, 2), dtype=int)
+    curves_heldout = np.zeros((n_splits, 2, n - 1), dtype=np.float32)
+    curves_selfhalf = np.zeros((n_splits, 2, n - 1), dtype=np.float32)
+    for s in range(n_splits):
+        for h in range(2):
+            sel, ev = 2 * s + h, 2 * s + (1 - h)
+            i, j = pick(area[:, :, sel])
+            cells_heldout[s, h] = (i, j)
+            curves_heldout[s, h] = curves[i, j, ev]
+            curves_selfhalf[s, h] = curves[i, j, sel]
+
+    cells_depth = np.array([(int(round(d * (Lx - 1))), int(round(d * (Ly - 1)))) for d in depths])
+    curves_depth = np.stack([scores[i, j] for i, j in cells_depth])
+
+    return dict(
+        scores=scores, area_halves=area, selectable=selectable, split_masks=masks.numpy(),
+        cell_full=np.array(np.unravel_index(np.argmax(area_full), area_full.shape)),
+        cells_heldout=cells_heldout, curves_heldout=curves_heldout, curves_selfhalf=curves_selfhalf,
+        depths=np.array(depths), cells_depth=cells_depth, curves_depth=curves_depth,
+        n_splits=n_splits, seed=seed,
+    )
+
+
+def layer_control_report(res):
+    """One-line summary: how stable the selection is and how much in-sample selection inflates kappa."""
+    n = res["scores"].shape[-1] + 1
+    q = np.arange(1, n) / (n - 1)
+    x = q[:-1]
+
+    def kappa_at(curve, v):
+        kap = (curve[:-1] - x) / (1 - x)
+        return float(np.interp(v, x, kap))
+
+    full = res["scores"][tuple(res["cell_full"])]
+    same = np.mean([(c == res["cell_full"]).all() for c in res["cells_heldout"].reshape(-1, 2)])
+    out = [f"full-sample cell {tuple(int(v) for v in res['cell_full'])}, held-out picks it in {same:.0%} of half-splits"]
+    for v in (0.01, 0.1, 0.3):
+        ho = np.mean([kappa_at(c, v) for c in res["curves_heldout"].reshape(-1, n - 1)])
+        sh = np.mean([kappa_at(c, v) for c in res["curves_selfhalf"].reshape(-1, n - 1)])
+        out.append(f"kappa@{v}: full {kappa_at(full, v):.3f} / selected-half {sh:.3f} / held-out {ho:.3f}")
+    for d, c, cur in zip(res["depths"], res["cells_depth"], res["curves_depth"]):
+        out.append(f"depth {d}: cell {tuple(int(v) for v in c)} kappa@0.01 {kappa_at(cur, 0.01):.3f} kappa@0.3 {kappa_at(cur, 0.3):.3f}")
+    return "; ".join(out)
+
+
 def compute_alignment(
         x_feat_paths, 
         y_feat_paths, 
@@ -91,6 +249,10 @@ def compute_alignment(
         null_calibration=True, 
         precise=True,
         n=None,
+        layer_control=False,
+        heldout_splits=10,
+        control_depths=(0.5, 0.75, 1.0),
+        seed=0,
     ):
     """
     Args:
@@ -149,6 +311,25 @@ def compute_alignment(
             else:
                 y_feats = [prepare_features(layer[:n].float(), exact=precise) for layer in raw_y]
 
+            x_model_name = parse_fname(x_fp)
+            y_model_name = parse_fname(y_fp)
+
+            if layer_control:
+                # same argument order as compute_score below: axis 0 follows y_feats
+                res = heldout_layer_selection(
+                    y_feats, x_feats, n_splits=heldout_splits, seed=seed, depths=control_depths,
+                    later_layers=later_layers, normalize=True,
+                )
+                save_path = to_alignment_filename(out_dir, x_model_name, y_model_name, metric, topk, dist, n)
+                save_path = save_path.replace(".npy", "_layer_control.npy")
+                res.update({"x_model": x_fp, "y_model": y_fp})
+                np.save(save_path, res)
+                tqdm.write(f"[layer control] {x_model_name} x {y_model_name}: {layer_control_report(res)}")
+                pbar.update(1)
+                del y_feats
+                torch.cuda.empty_cache()
+                continue
+
             # alignment scores: per-layer alignment scores
             alignment_scores, null_max = compute_score(
                 y_feats, x_feats,
@@ -159,9 +340,6 @@ def compute_alignment(
                 quantile=quantile,
                 later_layers = later_layers
             )
-
-            x_model_name = parse_fname(x_fp)
-            y_model_name = parse_fname(y_fp)
 
             save_path = to_alignment_filename(
                 out_dir,
@@ -238,7 +416,15 @@ if __name__ == "__main__":
 
     parser.add_argument("--later-layers",  action="store_true")
 
+    # held-out layer selection and fixed-depth layer control (mutual_knn_all_k only; no permutations)
+    parser.add_argument("--layer-control", action="store_true")
+    parser.add_argument("--heldout-splits", type=int, default=10)
+    parser.add_argument("--control-depths", type=str, default="0.5,0.75,1.0")
+    parser.add_argument("--seed", type=int, default=0)
+
     args = parser.parse_args()
+    if args.layer_control:
+        assert args.metric == "mutual_knn_all_k", "--layer-control requires --metric mutual_knn_all_k"
     
     if not args.precise:
         torch.set_float32_matmul_precision('high')
@@ -305,7 +491,11 @@ if __name__ == "__main__":
         args.quantile, 
         args.later_layers, 
         args.output_dir,
-        n=args.n
+        n=args.n,
+        layer_control=args.layer_control,
+        heldout_splits=args.heldout_splits,
+        control_depths=tuple(float(d) for d in args.control_depths.split(",")),
+        seed=args.seed,
     )
 
     # np.save(save_path, {
