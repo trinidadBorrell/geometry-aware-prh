@@ -9,7 +9,7 @@ set -euo pipefail
 pip install -r requirements.txt
 cd transferable_steering
 
-RESULTS=${RESULTS:-/workspace/results/emily/steering_transfer}
+RESULTS=${RESULTS:-/workspace/results/emily/steering_transfer_imdb_updated}
 PROBE_DIR="$RESULTS/layer_probe"
 
 LLAMA_8B="meta-llama/Meta-Llama-3.1-8B"
@@ -23,7 +23,7 @@ PAIRS=(
   "$QWEN_8B $LLAMA_8B"
   "$QWEN_8B $LLAMA_70B"
 )
-TASKS=(months imdb)
+TASKS=(imdb)
 MODE=additive
 
 # rho-CCA PCA width per side: months has only 84 prompts, so keep it small to limit overfitting
