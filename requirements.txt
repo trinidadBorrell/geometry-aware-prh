@@ -41,3 +41,4 @@ zarr
 POT
 pyDiffMap
 hf_transfer
+bitsandbytes>=0.46.1
