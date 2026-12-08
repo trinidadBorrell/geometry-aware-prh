@@ -4,6 +4,7 @@ import gc
 import inspect
 import itertools
 import os
+import sys
 
 import numpy as np
 import matplotlib
@@ -144,9 +145,22 @@ class DiffMeans:
         pos = torch.isin(answers, torch.as_tensor(list(pos_ids)))
         neg = torch.isin(answers, torch.as_tensor(list(neg_ids)))
         v = acts[pos].mean(0) - acts[neg].mean(0)
+        self._set(v, cents)
+
+    def _set(self, v, cents):
+        v = torch.as_tensor(v, dtype=torch.float32)
+        cents = torch.as_tensor(cents, dtype=torch.float32)
         self.raw_norm = v.norm().item()
         self.u = (v / v.norm()).float()
         self.s = (cents.float() @ self.u).numpy()        # (n,)
+
+    @classmethod
+    def from_vector(cls, v, cents):
+        """A DiffMeans whose direction is a given vector v (e.g. A's DiM transported into B by rho-CCA);
+        s[m] = cents[m] . unit(v)."""
+        self = cls.__new__(cls)
+        self._set(v, cents)
+        return self
 
 
 # --------------------------------------------------------------------------------------
@@ -290,6 +304,91 @@ class Manifold:
         if key not in self._splines:
             self._splines[key] = CubicSpline(np.arange(len(route)), self.Z[list(route)])
         return self._splines[key](f * (len(route) - 1))
+
+
+# --------------------------------------------------------------------------------------
+# rho-CCA route transfer: A's centroids along A's route, carried into B by rho-CCA, splined in B
+# --------------------------------------------------------------------------------------
+RHO_CCA_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rho-CCA", "src")
+
+
+def _rho_cca():
+    """Import rho_cca: the installed package if present, else the in-repo copy (rho-CCA/src)."""
+    try:
+        import rho_cca
+    except ImportError:
+        sys.path.insert(0, os.path.abspath(RHO_CCA_SRC))
+        import rho_cca
+    return rho_cca
+
+
+def fit_pair_rho_cca(acts_a, acts_b, model_a, model_b, layer_a, layer_b, n_pca, eta=0.01):
+    """
+    Fit rho-CCA on paired, UNLABELLED last-token activations: row i of acts_a and acts_b is the same prompt run
+    through A and B. Every prompt is a training row (no labels enter the fit; B's own PCA in Manifold is fit on the
+    same prompts). n_pca: PCA width on each side before CCA (rho-CCA clamps it to n_rows - 1).
+    """
+    rc = _rho_cca()
+    A, B = _np(acts_a).astype(np.float64), _np(acts_b).astype(np.float64)
+    assert A.shape[0] == B.shape[0], "rho-CCA needs the same prompts on both sides"
+    ea = rc.Endpoint(model_a, "main", int(layer_a), "resid_post", "last_token", A.shape[1])
+    eb = rc.Endpoint(model_b, "main", int(layer_b), "resid_post", "last_token", B.shape[1])
+    ids = tuple(f"prompt-{i}" for i in range(A.shape[0]))
+    bare = rc.PairedDataset(rc.FeatureTable(ea, ids, ids, A), rc.FeatureTable(eb, ids, ids, B))
+    split = rc.Split(train_ids=ids, validation_ids=(), test_ids=(), group_by_sample=tuple((i, i) for i in ids),
+                     seed=None, fingerprint=bare.fingerprint(),
+                     method="all prompts; unlabelled paired activations")
+    data = rc.PairedDataset(bare.source, bare.partner, split)
+    return rc.fit_rho_cca(rc.ModelPair(ea, eb), data, config=rc.RhoCCAConfig(eta=eta, pca_components=n_pca))
+
+
+class TransportedManifold(Manifold):
+    """
+    A's concept centroids carried into B's residual space by a rho-CCA fit, with the Manifold interface (W, mu,
+    Z, z_at) so steer_manifold_additive / steer_manifold_replace / steer_manifold_route_transfer use it unchanged.
+
+      transported centroid   p_m = mu_B + (c^A_m - mu_A) F_A G_B,   G_B = pinv(F_B)   (minimum-norm decoder)
+      subspace               W = orthonormal basis of the decoder's range (row space of G_B) in B
+      path                   cubic spline through W (p_m - mu_B) along the route, as in Manifold
+
+    additive: h += (path(f) - path(0)) W. The means cancel, so this is pure displacement transport v_A F_A G_B,
+              rho-CCA's convention (no intercept).
+    replace:  the W-coordinates of h are set to path(f): uses the affine anchors mu_A, mu_B (the rho-CCA training
+              means, unlabelled), never B's concept labels.
+    Nothing here uses B's centroids; they are only passed to agreement() as a diagnostic.
+    """
+
+    def __init__(self, fit, cents_a, weights="reliability", rank_tol=1e-8):
+        if fit.source_space.mean is None or fit.partner_space.mean is None:
+            raise ValueError("TransportedManifold needs a rho-CCA fit with PCA (pca_components) for the means")
+        F_A = fit.linear_factor(fit.source, weights=weights)          # (d_A, k)
+        F_B = fit.linear_factor(fit.partner, weights=weights)         # (d_B, k)
+        G_B = np.linalg.pinv(F_B, rcond=rank_tol)                     # (k, d_B)
+        mu_A, mu_B = fit.source_space.mean, fit.partner_space.mean
+        C = _np(cents_a).astype(np.float64)
+        self.F_A, self.G_B = F_A, G_B
+        self.z_cca = (C - mu_A) @ F_A                                  # (n, k) rho-CCA coordinates of A's centroids
+        self.points = mu_B + self.z_cca @ G_B                          # (n, d_B) transported centroids
+        U, sv, _ = np.linalg.svd(G_B.T, full_matrices=False)
+        U = U[:, sv > rank_tol * sv.max()]                             # (d_B, r) orthonormal range of the decoder
+        self.W = U.T.astype(np.float32)
+        self.mu = mu_B.astype(np.float32)
+        self.Z = (self.points - mu_B) @ U                              # (n, r)
+        self.rho, self.weights = fit.rho.copy(), fit.weights.copy()
+        self.captured = float("nan")
+        self._splines = {}
+
+    def transport(self, v_a):
+        """A displacement in A -> B: v_A F_A G_B (no means, no intercept; rho-CCA's transport convention)."""
+        return _np(v_a).astype(np.float64) @ self.F_A @ self.G_B
+
+    def agreement(self, cents_b):
+        """Diagnostic only: per-concept cosine between transported and B's native centroids, both centred over
+        concepts (1 = A's concept geometry lands exactly where B puts it, up to scale)."""
+        T = self.points - self.points.mean(0)
+        N = _np(cents_b).astype(np.float64)
+        N = N - N.mean(0)
+        return (T * N).sum(1) / np.clip(np.linalg.norm(T, axis=1) * np.linalg.norm(N, axis=1), 1e-12, None)
 
 
 # --------------------------------------------------------------------------------------
@@ -495,6 +594,11 @@ CONDITIONS = {
     "manifold_steering_A":     ("manifold A→A",         "#d95f02", "-"),
     "manifold_steering_B":     ("manifold B→B",         "#d95f02", "--"),
     "manifold_route_transfer": ("manifold A-route→B",   "#2ca02c", "-."),
+    "rho_cca_route_transfer":  ("ρ-CCA A-route→B",      "#9467bd", ":"),
+    "linear_rho_cca_transfer": ("linear ρ-CCA A→B",     "#17becf", ":"),
+    # shuffled-pairing controls: rho-CCA refit with B's rows randomly permuted against A's (pairing destroyed)
+    "rho_cca_route_transfer_shuffled":  ("ρ-CCA route→B shuffled",  "#7f7f7f", ":"),
+    "linear_rho_cca_transfer_shuffled": ("linear ρ-CCA→B shuffled", "#bcbd22", ":"),
 }
 
 
@@ -581,6 +685,165 @@ def evaluate_steering_ensemble(results, task, out_png="steering.png", title=None
 
 
 # --------------------------------------------------------------------------------------
+# Layer probe: which layers of ONE model are steerable on a task (no model pair needed)
+# --------------------------------------------------------------------------------------
+@torch.no_grad()
+def run_model_all_layers(tok, model, texts, concept_ids, batch_size=None):
+    """
+    One pass, every decoder layer hooked. Returns
+      acts:  (L, N, d) last-token residual after each layer (CPU, float32)
+      probs: (N, n) unsteered concept-token probabilities (layer-independent)
+    """
+    batch_size = batch_size or BATCH
+    L = model.config.num_hidden_layers
+    store = {}
+    hooks = []
+    for li in range(L):
+        def hook(_m, _i, out, li=li):
+            h = out[0] if isinstance(out, tuple) else out
+            store[li] = h[:, -1, :].float().cpu()
+        hooks.append(model.model.layers[li].register_forward_hook(hook))
+    acts, probs = [[] for _ in range(L)], []
+    try:
+        for i in range(0, len(texts), batch_size):
+            enc = tok(texts[i:i + batch_size], return_tensors="pt", padding=True).to(model.device)
+            logits = model(**enc, use_cache=False, **_keep_kw(model)).logits[:, -1, :].float()
+            for li in range(L):
+                acts[li].append(store[li])
+            probs.append(torch.softmax(logits, -1)[:, concept_ids.to(logits.device)].cpu())
+    finally:
+        for h in hooks:
+            h.remove()
+    return torch.stack([torch.cat(a) for a in acts]), torch.cat(probs)
+
+
+def probe_layers(tok, model, task, args, model_name):
+    """
+    Steerability of every layer (stride args.probe_stride) of one model on one task, with the linear method of
+    args.mode (difference of means for tasks with linear_groups) at f in {0.5, 1} on args.probe_pairs random pairs.
+      dp_target   P(target)@f=1 - P(target) unsteered, renormalised over concept tokens, mean over pairs
+      mass_ratio  concept-token mass at f=0.5 / unsteered mass (catches layers that push outputs off the concepts)
+      ring/route  mKNN graph quality vs the true graph (recorded, used only to break ties)
+    Selected layer: the largest dp_target among layers with dp_target >= probe_min_dp and
+    mass_ratio >= probe_min_mass; if none qualifies, the largest dp_target * mass_ratio (with a warning).
+    """
+    n = task.n
+    texts, answers = list(task.texts), list(task.answers)
+    concept_ids = concept_token_ids(tok, task.answer_strings)
+    steer_linear = METHODS[args.mode][0]
+    steer_dim = DIM_METHODS[args.mode]
+    all_pairs = list(itertools.permutations(range(n), 2))
+    rng = np.random.default_rng(args.probe_seed)
+    pairs = [all_pairs[i] for i in rng.choice(len(all_pairs), size=min(args.probe_pairs, len(all_pairs)), replace=False)]
+    src = {x: [t for t, a in zip(texts, answers) if a == x] for x in range(n)}
+
+    acts, p0 = run_model_all_layers(tok, model, texts, concept_ids)
+    L = acts.shape[0]
+    layers = list(range(0, L, args.probe_stride))
+    if layers[-1] != L - 1:
+        layers.append(L - 1)
+    ans_t = torch.as_tensor(answers)
+    mass0 = {x: p0[ans_t == x].sum(-1).mean().item() for x in range(n)}
+    pt0 = {(x, y): (p0[ans_t == x] / p0[ans_t == x].sum(-1, keepdims=True))[:, y].mean().item() for x, y in pairs}
+    acc = (p0.argmax(-1) == ans_t).float().mean().item()
+
+    per = {li: {} for li in layers}                     # per[layer][(x, y)] = (pt@1, mass@.5)
+    for x in sorted({x for x, _ in pairs}):
+        pr = PrefixedPrompts(tok, model, src[x]) if not args.no_prefix_cache else src[x]
+        for li in layers:
+            cents = centroids(acts[li], answers, n)
+            dim = DiffMeans(acts[li], answers, *task.linear_groups, cents) if task.linear_groups else None
+            for xx, y in pairs:
+                if xx != x:
+                    continue
+                out = {}
+                for f in (0.5, 1.0):
+                    if dim is not None:
+                        P = steer_dim(tok, model, pr, li, dim, x, y, f, concept_ids)
+                    else:
+                        P = steer_linear(tok, model, pr, li, cents[x], cents[y], f, concept_ids)
+                    out[f] = P
+                P1 = out[1.0] / out[1.0].sum(-1, keepdims=True).clamp_min(1e-12)
+                per[li][(x, y)] = (P1[:, y].mean().item(), out[0.5].sum(-1).mean().item())
+        del pr
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    rows = []
+    for li in layers:
+        dp = float(np.mean([per[li][(x, y)][0] - pt0[(x, y)] for x, y in pairs]))
+        mr = float(np.mean([per[li][(x, y)][1] / max(mass0[x], 1e-12) for x, y in pairs]))
+        adj, _, aug = mutual_knn_graph(centroids(acts[li], answers, n), default_k(task))
+        true = task.graph.astype(bool)
+        mut = (adj - aug).astype(bool)
+        tr = [unique_shortest_route(task.graph, x, y) for x, y in itertools.permutations(range(n), 2)]
+        rt = graph_routes(adj, list(itertools.permutations(range(n), 2)))
+        route_ok = float(np.mean([a == b for a, b in zip(rt, tr) if b is not None]))
+        rows.append(dict(layer=li, depth=li / L, dp_target=dp, mass_ratio=mr,
+                         graph_recall=float((mut & true).sum() / true.sum()), route_ok=route_ok))
+
+    ok = [r for r in rows if r["dp_target"] >= args.probe_min_dp and r["mass_ratio"] >= args.probe_min_mass]
+    if ok:
+        best = max(ok, key=lambda r: (round(r["dp_target"], 2), r["graph_recall"] + r["route_ok"]))
+    else:
+        best = max(rows, key=lambda r: r["dp_target"] * r["mass_ratio"])
+        print(f"[warn] no layer of {model_name} has dp_target >= {args.probe_min_dp} and mass_ratio >= "
+              f"{args.probe_min_mass}; selecting the best dp_target * mass_ratio instead")
+    print(f"\n{model_name} on {task.name}: {L} layers, unsteered accuracy {acc:.3f}, probe pairs {pairs}")
+    print(f"{'layer':>5} {'depth':>6} {'dP(tgt)@1':>10} {'mass@.5/0':>10} {'graph':>6} {'routes':>7}")
+    for r in rows:
+        mark = "  <- selected" if r is best else ("  ok" if r in ok else "")
+        print(f"{r['layer']:5d} {r['depth']:6.3f} {r['dp_target']:10.3f} {r['mass_ratio']:10.2f} "
+              f"{r['graph_recall']:6.2f} {r['route_ok']:7.2f}{mark}")
+    return dict(model=model_name, task=task.name, mode=args.mode, quant=resolve_quant(args.quant, model_name),
+                n_layers=L, pairs=pairs, unsteered_accuracy=acc, criteria=dict(min_dp=args.probe_min_dp,
+                min_mass=args.probe_min_mass), rows=rows, selected=dict(layer=best["layer"], depth=best["depth"],
+                qualified=bool(ok)))
+
+
+def probe_path(out_dir, task_name, model_name):
+    return os.path.join(out_dir, f"layer_probe_{task_name}_{model_name.replace('/', '__')}.json")
+
+
+def resolve_layers(args, task, model_a, model_b):
+    """(layer_a, layer_b) from --layer-a/--layer-b or from the probe files in --layers-from; else None."""
+    la, lb = getattr(args, "layer_a", None), getattr(args, "layer_b", None)
+    src_dir = getattr(args, "layers_from", None)
+    if src_dir:
+        import json
+        for m, cur in ((model_a, la), (model_b, lb)):
+            path = probe_path(src_dir, task.name, m)
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"no layer probe for {m} on {task.name}: {path}; run --probe-layers first")
+        sel = {m: json.load(open(probe_path(src_dir, task.name, m)))["selected"]["layer"] for m in (model_a, model_b)}
+        la = la if la is not None else sel[model_a]
+        lb = lb if lb is not None else sel[model_b]
+    if la is None and lb is None:
+        return None
+    if la is None or lb is None:
+        raise ValueError("give both --layer-a and --layer-b (or --layers-from)")
+    return int(la), int(lb)
+
+
+def run_probe(args, task, models):
+    """--probe-layers: probe each model separately; write layer_probe_<task>_<model>.json to --out-dir."""
+    import json
+    global BATCH
+    BATCH = args.batch_size
+    os.makedirs(args.out_dir, exist_ok=True)
+    for m in dict.fromkeys(models):           # unique, order kept
+        tok, model = load(m, quant=resolve_quant(args.quant, m))
+        res = probe_layers(tok, model, task, args, m)
+        with open(probe_path(args.out_dir, task.name, m), "w") as fh:
+            json.dump(res, fh, indent=1)
+        print(f"{m}: selected layer {res['selected']['layer']} (depth {res['selected']['depth']:.3f}) -> "
+              f"{probe_path(args.out_dir, task.name, m)}")
+        del model, tok
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
+# --------------------------------------------------------------------------------------
 # Run
 # --------------------------------------------------------------------------------------
 def parse_args():
@@ -608,6 +871,29 @@ def parse_args():
     p.add_argument("--quant", choices=["auto", "none", "8bit", "4bit"], default="auto",
                    help="weight precision for each model. auto: 4-bit for *70B*, bf16 otherwise.")
     p.add_argument("--batch-size", type=int, default=32, help="prompts per forward pass; lower it if activations OOM.")
+    p.add_argument("--rho-cca", action=argparse.BooleanOptionalAction, default=True,
+                   help="add the rho-CCA route-transfer condition: A's centroids along A's route, transported into B "
+                        "by rho-CCA fit on paired activations of the same prompts, then splined and steered in B.")
+    p.add_argument("--cca-pca", type=int, default=32, help="rho-CCA: PCA width per side before CCA.")
+    p.add_argument("--cca-eta", type=float, default=0.01, help="rho-CCA: covariance regulariser eta.")
+    p.add_argument("--shuffle-control", action=argparse.BooleanOptionalAction, default=True,
+                   help="with --rho-cca: also refit rho-CCA on randomly re-paired prompts (B's rows permuted) and run "
+                        "both rho-CCA transfer conditions through it, as a control for whether the pairing matters.")
+    p.add_argument("--shuffle-seed", type=int, default=0, help="seed of the shuffled-pairing permutation.")
+    p.add_argument("--probe-layers", action="store_true",
+                   help="probe every layer of each model in --probe-models for steerability on --task, write "
+                        "layer_probe_<task>_<model>.json (with the selected layer) to --out-dir, and exit.")
+    p.add_argument("--probe-models", nargs="+", default=None, help="models to probe. Default: --model-a --model-b.")
+    p.add_argument("--probe-pairs", type=int, default=10, help="random (source, target) pairs per probe.")
+    p.add_argument("--probe-stride", type=int, default=1, help="probe every k-th layer (the last layer is always included).")
+    p.add_argument("--probe-min-dp", type=float, default=0.5, help="steerable: P(target) rises by at least this at f=1.")
+    p.add_argument("--probe-min-mass", type=float, default=0.85,
+                   help="steerable: concept-token mass at f=0.5 keeps at least this fraction of its unsteered value.")
+    p.add_argument("--probe-seed", type=int, default=0)
+    p.add_argument("--layer-a", type=int, default=None, help="explicit decoder layer index for model A.")
+    p.add_argument("--layer-b", type=int, default=None, help="explicit decoder layer index for model B.")
+    p.add_argument("--layers-from", default=None,
+                   help="directory of --probe-layers outputs: use each model's selected layer for this task.")
     p.add_argument("--no-prefix-cache", action="store_true",
                    help="disable the cached-prefix steering path (slower; full prompt re-run for every step).")
     p.add_argument("--out-dir", default=".")
@@ -762,11 +1048,23 @@ def run(args, task=None, model_a=None, model_b=None):
     task = task if task is not None else get_task(args.task)
     model_a = model_a or getattr(args, "model_a", None) or MODEL_A
     model_b = model_b or getattr(args, "model_b", None) or MODEL_B
+    if getattr(args, "probe_layers", False):
+        return run_probe(args, task, args.probe_models or [model_a, model_b])
     n = task.n
     steer_linear, steer_manifold = METHODS[args.mode]
     use_dim = task.linear_groups is not None
     steer_dim = DIM_METHODS[args.mode]
-    depths = [i / 8 for i in range(1, 9)] if args.layer_sweep else [LAYER_FRAC]
+    explicit = resolve_layers(args, task, model_a, model_b)    # (layer_a, layer_b) or None
+    if explicit and args.layer_sweep:
+        raise ValueError("--layer-sweep cannot be combined with --layer-a/--layer-b or --layers-from")
+    depths = ["sel"] if explicit else ([i / 8 for i in range(1, 9)] if args.layer_sweep else [LAYER_FRAC])
+
+    def dfmt(d):
+        """Depth label for prints and filenames: 0.875, or LA<a>-LB<b> for explicit per-model layers."""
+        return f"LA{explicit[0]}-LB{explicit[1]}" if isinstance(d, str) else f"{d:.3f}"
+
+    def get_layer(name, model, d):
+        return explicit[0 if name == "A" else 1] if isinstance(d, str) else layer_index(model, d)
     graph_tag = "mknn" if args.graph == "mknn" else task.graph_name     # filenames: ring / chain / mknn
 
     texts, answers = list(task.texts), list(task.answers)
@@ -814,6 +1112,13 @@ def run(args, task=None, model_a=None, model_b=None):
             torch.stack([steer_manifold(tok, model, pr, layer, manifold, routes[i], f, concept_ids) for f in fracs])))
         return torch.stack([r[0] for r in res]), torch.stack([r[1] for r in res])      # (P, S, n_src, n) each
 
+    def linear_transfer_sweep(tok, model, layer, concept_ids, tm, dim_t):
+        if dim_t is not None:
+            linear = lambda pr, x, y, f: steer_dim(tok, model, pr, layer, dim_t, x, y, f, concept_ids)
+        else:
+            linear = lambda pr, x, y, f: steer_linear(tok, model, pr, layer, tm.points[x], tm.points[y], f, concept_ids)
+        return torch.stack(by_source(tok, model, lambda i, x, y, pr: torch.stack([linear(pr, x, y, f) for f in fracs])))
+
     def route_transfer_sweep(tok, model, layer, concept_ids, manifold_B, routes_A):
         res = by_source(tok, model, lambda i, x, y, pr: torch.stack([
             steer_manifold_route_transfer(tok, model, pr, layer, manifold_B, routes_A[i], f, concept_ids, mode=args.mode)
@@ -826,6 +1131,8 @@ def run(args, task=None, model_a=None, model_b=None):
     adjs = {d: {} for d in depths}
     augs = {d: {} for d in depths}
     bgrids = {d: {} for d in depths}
+    acts_A, layers = {}, {d: {} for d in depths}        # A's activations kept (CPU) for the rho-CCA fit with B
+    rho_fits = {}
     dims = {d: {} for d in depths}
 
     for name, path in (("A", model_a), ("B", model_b)):
@@ -834,13 +1141,13 @@ def run(args, task=None, model_a=None, model_b=None):
         print(f"{name} ({path}): {torch.cuda.memory_allocated() / 1e9:.1f} GB on GPU after load, "
               f"quant={resolve_quant(args.quant, path)}")
         if args.prefix_cache:
-            verify_prefix_cache(tok, model, src_texts[0][:8], layer_index(model, depths[0]), concept_ids)
+            verify_prefix_cache(tok, model, src_texts[0][:8], get_layer(name, model, depths[0]), concept_ids)
 
         for d in depths:
-            layer = layer_index(model, d)
+            layer = get_layer(name, model, d)
             acts, p = run_model(tok, model, texts, layer, concept_ids)
             acc, mass = gate(p, answers)
-            print(f"{name} depth={d:.3f} layer={layer} accuracy={acc:.3f} concept-token mass={mass:.3f} "
+            print(f"{name} depth={dfmt(d)} layer={layer} accuracy={acc:.3f} concept-token mass={mass:.3f} "
                   f"(chance {1 / n:.3f})")
             if acc < 0.5:
                 print(f"[warn] {name} layer {layer} is below 50% on the task; steering results will be hard to interpret")
@@ -848,16 +1155,39 @@ def run(args, task=None, model_a=None, model_b=None):
             cent = centroids(acts, answers, n)
             bgrids[d][name] = behavior_grid(p, answers, task)
             manifold = Manifold(cent, acts=acts, n_pca=args.n_pca)
-            print(f"{name} depth={d:.3f}: {args.n_pca} PCA dims capture {manifold.captured:.3f} of centroid variance")
+            print(f"{name} depth={dfmt(d)}: {args.n_pca} PCA dims capture {manifold.captured:.3f} of centroid variance")
             dim = None
             if use_dim:
                 dim = DiffMeans(acts, answers, *task.linear_groups, cent)
                 dims[d][name] = dim
-                print(f"{name} depth={d:.3f}: difference-of-means |v|={dim.raw_norm:.3f}; centroid coordinates "
+                print(f"{name} depth={dfmt(d)}: difference-of-means |v|={dim.raw_norm:.3f}; centroid coordinates "
                       + " ".join(f"{lab}:{s:+.2f}" for lab, s in zip(task.short_labels, dim.s)))
+            layers[d][name] = layer
+            if args.rho_cca and name == "A":
+                acts_A[d] = acts
+            if args.rho_cca and name == "B":
+                a_acts = acts_A.pop(d)
+                variants = {"": np.arange(len(texts))}
+                if args.shuffle_control:
+                    variants["_shuffled"] = np.random.default_rng(args.shuffle_seed).permutation(len(texts))
+                rho_fits[d] = {}
+                for tag_, perm in variants.items():
+                    # shuffled: A's row i is paired with B's row perm[i]; A's centroids, routes and DiM are unchanged
+                    fit = fit_pair_rho_cca(a_acts, acts[torch.as_tensor(perm)], model_a, model_b, layers[d]["A"],
+                                           layer, args.cca_pca, args.cca_eta)
+                    tm = TransportedManifold(fit, state[d]["A"][0])
+                    lin = DiffMeans.from_vector(tm.transport(dims[d]["A"].u * dims[d]["A"].raw_norm), tm.points) \
+                        if use_dim else None
+                    agree = tm.agreement(cent)
+                    rho_fits[d][tag_] = dict(fit=fit, tm=tm, dim=lin, agree=agree,
+                                             perm=None if tag_ == "" else perm)
+                    print(f"depth={dfmt(d)}: rho-CCA{tag_ or ''} k={fit.n_components} (PCA {fit.source_space.pca_width}/"
+                          f"{fit.partner_space.pca_width}), train rho top-5 "
+                          + " ".join(f"{r:.2f}" for r in fit.rho[:5])
+                          + f"; transported vs B-native centroid cosine mean {agree.mean():.3f}")
             del acts
 
-            stem = f"d{d:.3f}_{name}"
+            stem = f"d{dfmt(d)}_{name}"
             if args.graph != "mknn":
                 adj = np.asarray(task.graph, dtype=np.uint8)
                 aug = np.zeros_like(adj)
@@ -865,7 +1195,7 @@ def run(args, task=None, model_a=None, model_b=None):
             else:
                 adj, sim, aug = mutual_knn_graph(cent, k)
                 save_graph(adj, os.path.join(args.out_dir, f"adjacency_mknn_k{k}_{stem}.npy"), sim, aug)
-                print(f"{name} depth={d:.3f}: mKNN k={k}: {int((adj - aug).sum() // 2)} mutual edges"
+                print(f"{name} depth={dfmt(d)}: mKNN k={k}: {int((adj - aug).sum() // 2)} mutual edges"
                       + (f" + {int(aug.sum() // 2)} artificial edges added to connect components" if aug.any() else ""))
             routes = graph_routes(adj, steer_pairs)
             adjs[d][name] = adj
@@ -879,12 +1209,20 @@ def run(args, task=None, model_a=None, model_b=None):
                 rA = state[d]["A"][2]
                 rB = state[d]["B"][2]
                 n_diff = sum(a != b for a, b in zip(rA, rB))
-                print(f"depth={d:.3f}: A's route differs from B's own route for {n_diff}/{len(rA)} pairs")
+                print(f"depth={dfmt(d)}: A's route differs from B's own route for {n_diff}/{len(rA)} pairs")
                 if n_diff == 0:   # identical routes -> route transfer == B->B manifold; skip the compute
                     results[d]["manifold_route_transfer"] = results[d]["manifold_steering_B"]
                 else:
                     results[d]["manifold_route_transfer"] = route_transfer_sweep(
                         tok, model, layer, concept_ids, state[d]["B"][1], rA)
+                for tag_, rf in rho_fits.get(d, {}).items():
+                    # manifold: always run; even with identical routes, A's activations drive the path
+                    results[d][f"rho_cca_route_transfer{tag_}"] = route_transfer_sweep(
+                        tok, model, layer, concept_ids, rf["tm"], rA)
+                    # linear: A's linear baseline carried into B (centroid difference -> transported centroids
+                    # p_y - p_x; difference of means -> v_A F_A G_B), steered with the same mode as linear B->B
+                    results[d][f"linear_rho_cca_transfer{tag_}"] = linear_transfer_sweep(
+                        tok, model, layer, concept_ids, rf["tm"], rf["dim"])
 
         print(f"{name}: peak GPU memory {torch.cuda.max_memory_allocated() / 1e9:.1f} GB")
         del model, tok
@@ -895,31 +1233,31 @@ def run(args, task=None, model_a=None, model_b=None):
     true_routes = [unique_shortest_route(task.graph, x, y) for x, y in steer_pairs]
     sweep_summary = {}
     for d in depths:
-        tag = f"{args.mode}_{graph_tag}_d{d:.3f}"
+        tag = f"{args.mode}_{graph_tag}_d{dfmt(d)}"
         if args.graph == "mknn":
             save_graph(joint_graph(adjs[d]["A"] - augs[d]["A"], adjs[d]["B"] - augs[d]["B"]),
-                       os.path.join(args.out_dir, f"adjacency_mknn_k{k}_d{d:.3f}_joint.npy"))
+                       os.path.join(args.out_dir, f"adjacency_mknn_k{k}_d{dfmt(d)}_joint.npy"))
         # how often does each route equal the true graph's shortest route (pairs whose shortest route is not
         # unique, e.g. the two arcs at ring distance 6, are excluded)?
         for name in ("A", "B"):
             ok = [r == t for r, t in zip(state[d][name][2], true_routes) if t is not None]
-            print(f"depth={d:.3f} {name}: {np.mean(ok):.2f} of routes equal the true {task.graph_name}'s shortest route")
+            print(f"depth={dfmt(d)} {name}: {np.mean(ok):.2f} of routes equal the true {task.graph_name}'s shortest route")
 
         gdict = dict(adjs[d])
         if args.graph == "mknn":
             gdict["joint"] = joint_graph(adjs[d]["A"] - augs[d]["A"], adjs[d]["B"] - augs[d]["B"])
         plot_concept_graphs(task, gdict, {nm: state[d][nm][0] for nm in ("A", "B")},
-                            os.path.join(args.out_dir, f"{task.name}_graph_{graph_tag}_d{d:.3f}.png"),
+                            os.path.join(args.out_dir, f"{task.name}_graph_{graph_tag}_d{dfmt(d)}.png"),
                             title=f"{task.name}: {graph_tag} graph" + (f" (k={k})" if args.graph == "mknn" else "")
-                                  + f", depth={d:.3f}", augs=augs[d])
+                                  + f", depth={dfmt(d)}", augs=augs[d])
 
         if args.graph == "mknn":
             kn = {nm: knn_directed(state[d][nm][0], k) for nm in ("A", "B")}
             for n_, M_ in kn.items():
-                np.save(os.path.join(args.out_dir, f"adjacency_knn_directed_k{k}_d{d:.3f}_{n_}.npy"), M_.astype(np.uint8))
+                np.save(os.path.join(args.out_dir, f"adjacency_knn_directed_k{k}_d{dfmt(d)}_{n_}.npy"), M_.astype(np.uint8))
             plot_knn_directed(task, kn, {nm: state[d][nm][0] for nm in ("A", "B")},
-                              os.path.join(args.out_dir, f"{task.name}_graph_knn_directed_d{d:.3f}.png"),
-                              title=f"{task.name}: directed kNN (k={k}), depth={d:.3f}", augs=augs[d])
+                              os.path.join(args.out_dir, f"{task.name}_graph_knn_directed_d{dfmt(d)}.png"),
+                              title=f"{task.name}: directed kNN (k={k}), depth={dfmt(d)}", augs=augs[d])
 
         res = results[d]
         res["task"], res["labels"] = task.name, list(task.labels)
@@ -931,13 +1269,22 @@ def run(args, task=None, model_a=None, model_b=None):
         if use_dim:
             res["dim"] = {nm: dict(u=dm.u, s=dm.s, raw_norm=dm.raw_norm) for nm, dm in dims[d].items()}
         res["models"] = {"A": model_a, "B": model_b}
+        res["layers"] = dict(layers[d])
         res["positions"], res["periodic"], res["period"] = task.positions, task.periodic, task.period
         res["behavior_grid"] = bgrids[d]
+        for tag_, rf in rho_fits.get(d, {}).items():
+            fit, tm = rf["fit"], rf["tm"]
+            res[f"rho_cca{tag_}"] = dict(
+                rho=fit.rho, weights=fit.weights, n_components=fit.n_components,
+                pca_width=(fit.source_space.pca_width, fit.partner_space.pca_width), eta=fit.eta,
+                layers=dict(layers[d]), transported_centroids=tm.points.astype(np.float32), agreement=rf["agree"],
+                n_negative_rho=fit.n_negative_rho, permutation=rf["perm"],
+                linear_dim=None if rf["dim"] is None else dict(u=rf["dim"].u, s=rf["dim"].s, raw_norm=rf["dim"].raw_norm))
         torch.save(res, os.path.join(args.out_dir, f"{task.name}_results_{tag}.pt"))
-        print(f"\n=== depth {d:.3f} ===")
+        print(f"\n=== depth {dfmt(d)} ===")
         sweep_summary[d] = evaluate_steering_ensemble(
             res, task, os.path.join(args.out_dir, f"{task.name}_steering_{tag}.png"),
-            title=f"mode={args.mode}, graph={graph_tag}, depth={d:.3f}")
+            title=f"mode={args.mode}, graph={graph_tag}, depth={dfmt(d)}")
 
     if args.layer_sweep:
         plot_layer_sweep(sweep_summary, depths,
