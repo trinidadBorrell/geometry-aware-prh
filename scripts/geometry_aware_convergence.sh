@@ -72,23 +72,56 @@ align() {  # align X_FILE Y_FILE OUT_DIR [extra measure_alignment args]
 # ---- uncertainty at N = 1024 from random subsets of the 10k shard ----
 # Each subset repeats layer selection, the fixed-depth cells and the within-class null (vision- and
 # language-side k-means clusters), so the intervals include selection and clustering variability.
-OUT_UQ=${OUT_UQ:-/workspace/results/emily/mutual_knn_all_k_uncertainty}
-N_SUBSAMPLES=${N_SUBSAMPLES:-100}
-SUBSAMPLE_SIZE=${SUBSAMPLE_SIZE:-1024}
-CLASS_COUNTS=${CLASS_COUNTS:-16,32}
-CLASS_PERMS=${CLASS_PERMS:-5}
+# OUT_UQ=${OUT_UQ:-/workspace/results/emily/mutual_knn_all_k_uncertainty}
+# N_SUBSAMPLES=${N_SUBSAMPLES:-100}
+# SUBSAMPLE_SIZE=${SUBSAMPLE_SIZE:-1024}
+# CLASS_COUNTS=${CLASS_COUNTS:-16,32}
+# CLASS_PERMS=${CLASS_PERMS:-5}
+# SEED=${SEED:-0}
+#
+# for pair in "$LLAMA3B_PATH_BIG|$VITBASE_PATH_BIG" "$LLAMA3B_PATH_BIG|$VITLARGE_PATH_BIG" \
+#             "$LLAMA7B_PATH_BIG|$VITBASE_PATH_BIG" "$LLAMA7B_PATH_BIG|$VITLARGE_PATH_BIG"; do
+#     IFS='|' read -r x y <<< "$pair"
+#     align "$x" "$y" "$OUT_UQ" --metric mutual_knn_all_k \
+#         --uncertainty \
+#         --subsample-size "$SUBSAMPLE_SIZE" \
+#         --n-subsamples "$N_SUBSAMPLES" \
+#         --class-counts "$CLASS_COUNTS" \
+#         --class-perms "$CLASS_PERMS" \
+#         --seed "$SEED"
+# done
+
+# ---- class size vs dataset fraction: composed subsets of the 10k shard ----
+# Clusters are fitted on the full pool (vision-side and language-side k-means, POOL_CLASSES clusters). Subsets
+# are composed from C of those clusters with m items each: fixed N (m = N/C) and fixed m (N = C m), plus random
+# subsets of the same sizes as the reference. Per subset: mutual kNN over all k, the within-class null, the
+# within-class (item) curve over k = 1..m-1, and the class-centroid curve over k = 1..C-1.
+# Selected cells (vision layer, language layer) are the modal choices of the uncertainty run.
+OUT_COMP=${OUT_COMP:-/workspace/results/emily/mutual_knn_all_k_class_size_composition}
+POOL_CLASSES=${POOL_CLASSES:-128}
+FIXED_N=${FIXED_N:-1024}
+FIXED_M=${FIXED_M:-32}
+COMP_CLASS_COUNTS=${COMP_CLASS_COUNTS:-8,16,32,64,128}
+REPLICATES=${REPLICATES:-10}
+COMP_PERMS=${COMP_PERMS:-5}
 SEED=${SEED:-0}
 
-for pair in "$LLAMA3B_PATH_BIG|$VITBASE_PATH_BIG" "$LLAMA3B_PATH_BIG|$VITLARGE_PATH_BIG" \
-            "$LLAMA7B_PATH_BIG|$VITBASE_PATH_BIG" "$LLAMA7B_PATH_BIG|$VITLARGE_PATH_BIG"; do
-    IFS='|' read -r x y <<< "$pair"
-    align "$x" "$y" "$OUT_UQ" --metric mutual_knn_all_k \
-        --uncertainty \
-        --subsample-size "$SUBSAMPLE_SIZE" \
-        --n-subsamples "$N_SUBSAMPLES" \
-        --class-counts "$CLASS_COUNTS" \
-        --class-perms "$CLASS_PERMS" \
-        --seed "$SEED"
+for setting in "$LLAMA3B_PATH_BIG|$VITBASE_PATH_BIG|open_llama_3b|dinov2_base|9,23" \
+               "$LLAMA3B_PATH_BIG|$VITLARGE_PATH_BIG|open_llama_3b|dinov2_large|19,23" \
+               "$LLAMA7B_PATH_BIG|$VITBASE_PATH_BIG|open_llama_7b|dinov2_base|9,27" \
+               "$LLAMA7B_PATH_BIG|$VITLARGE_PATH_BIG|open_llama_7b|dinov2_large|19,27"; do
+    IFS='|' read -r x y nx ny cell <<< "$setting"
+    python class_size_composition.py \
+        --input_file_x "$x" --input_file_y "$y" --name_x "$nx" --name_y "$ny" \
+        --cell "$cell" \
+        --pool-classes "$POOL_CLASSES" \
+        --fixed-n "$FIXED_N" \
+        --fixed-m "$FIXED_M" \
+        --class-counts "$COMP_CLASS_COUNTS" \
+        --replicates "$REPLICATES" \
+        --num-permutations "$COMP_PERMS" \
+        --seed "$SEED" \
+        --output_dir "$OUT_COMP"
 done
 
 
