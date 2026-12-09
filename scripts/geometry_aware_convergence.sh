@@ -67,7 +67,29 @@ align() {  # align X_FILE Y_FILE OUT_DIR [extra measure_alignment args]
     python measure_alignment.py --input_file_x "$x" --input_file_y "$y" --output_dir "$out" "$@"
 }
 
-align "$LLAMA3B_PATH" "$VITBASE_PATH" "$OUT_PATH"  --metric mutual_knn_all_k
+# align "$LLAMA3B_PATH" "$VITBASE_PATH" "$OUT_PATH"  --metric mutual_knn_all_k
+
+# ---- uncertainty at N = 1024 from random subsets of the 10k shard ----
+# Each subset repeats layer selection, the fixed-depth cells and the within-class null (vision- and
+# language-side k-means clusters), so the intervals include selection and clustering variability.
+OUT_UQ=${OUT_UQ:-/workspace/results/emily/mutual_knn_all_k_uncertainty}
+N_SUBSAMPLES=${N_SUBSAMPLES:-100}
+SUBSAMPLE_SIZE=${SUBSAMPLE_SIZE:-1024}
+CLASS_COUNTS=${CLASS_COUNTS:-16,32}
+CLASS_PERMS=${CLASS_PERMS:-5}
+SEED=${SEED:-0}
+
+for pair in "$LLAMA3B_PATH_BIG|$VITBASE_PATH_BIG" "$LLAMA3B_PATH_BIG|$VITLARGE_PATH_BIG" \
+            "$LLAMA7B_PATH_BIG|$VITBASE_PATH_BIG" "$LLAMA7B_PATH_BIG|$VITLARGE_PATH_BIG"; do
+    IFS='|' read -r x y <<< "$pair"
+    align "$x" "$y" "$OUT_UQ" --metric mutual_knn_all_k \
+        --uncertainty \
+        --subsample-size "$SUBSAMPLE_SIZE" \
+        --n-subsamples "$N_SUBSAMPLES" \
+        --class-counts "$CLASS_COUNTS" \
+        --class-perms "$CLASS_PERMS" \
+        --seed "$SEED"
+done
 
 
 # sweep() {  # sweep METRIC FLAG VALUE...  (baseline + null-calibrated, both datasets)

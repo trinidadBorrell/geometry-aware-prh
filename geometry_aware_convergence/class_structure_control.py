@@ -1,41 +1,4 @@
-"""
-Class-structure control for mutual kNN over all k: how much of the cross-model alignment is
-explained by coarse class membership, and does the scale profile track class size?
-
-For each LLM x LVM pair and layer pair:
-  * raw:          mutual-kNN overlap for k = 1..N-1 (neighbors among all N items)
-  * global null:  pairings shuffled across all items (expected value k/(N-1); computed as a check)
-  * within-class null: pairings shuffled only inside each class. It keeps every item's class but
-                  breaks the item-level correspondence, so it measures the alignment that class
-                  membership alone produces.
-  Surviving fraction at k: (raw - within-class null) / (raw - k/(N-1)). Near 1: the alignment is
-  finer than the classes. Near 0: it is class-level.
-
-Classes. WiT has no class labels, so by default classes come from spherical k-means on each
-model's own features at the layer being compared, separately for the language side ("x") and the
-vision side ("y"), at several numbers of classes C (class size about N/C). Real labels can be
-given with --labels-file (one integer per item, same item order as the features); they are used
-as an extra source "file".
-
-Layer pairs.
-  selected: the pair chosen by area under NC (cell_full in the layer-control results, see
-            measure_alignment.py --layer-control); if no result is found, it is recomputed in-sample
-  last:     the last layer on each side
-
-Output: one {llm}_{lvm}_mutual_knn_all_k_class_control.npy per pair, a dict with
-  x_model, y_model, n, num_classes, sources, num_permutations, seed,
-  layers:       {layer_name: (vision_layer, language_layer)}
-  raw:          {layer_name: (N-1,)}
-  null_global:  {layer_name: (N-1,)} mean over permutations
-  labels:       {"layer|source|C": (N,) int}
-  null_within:  {"layer|source|C": (N-1,)} mean over permutations
-  null_within_sd: same keys, SD over permutations
-  Axis convention as in measure_alignment.py: index 0 of a cell is the vision layer.
-
-Usage (from geometry_aware_convergence/):
-  python class_structure_control.py --layer-control-dir /workspace/results/emily/mutual_knn_all_k_layer_control \
-      --output_dir /workspace/results/emily/mutual_knn_all_k_class_control
-"""
+"""Class-structure control for mutual kNN over all k (within-class null). Documented in progress/paper_1209."""
 import argparse
 import os
 

@@ -236,6 +236,115 @@ def layer_control_report(res):
     return "; ".join(out)
 
 
+def subsample_uncertainty(x_feats, y_feats, subsample_size=1024, n_subsamples=100, seed=0,
+                          depths=(0.5, 0.75, 1.0), class_counts=(16, 32), class_sources=("x", "y"),
+                          class_perms=5, later_layers=False, normalize=True):
+    """
+    Sampling uncertainty of the N = subsample_size results, from random subsets (without replacement)
+    of a larger pool of items. Resampling with replacement would duplicate items, and a duplicate is
+    every item's nearest neighbor, so subsets are drawn instead.
+
+    Each subset repeats the full pipeline: mutual kNN for every layer pair, layer-pair selection by
+    area under NC (so selection variability is included), the fixed-depth cells, and optionally the
+    within-class null for the selected pair with k-means classes fitted on that subset.
+
+    Args:
+        x_feats, y_feats: N_pool x L x D tensors or lists of N_pool x D tensors; axis 0 of cells
+                          follows x_feats, as in compute_score
+        class_counts: numbers of classes for the within-class null; empty to skip it
+        class_sources: as in class_structure_control.py, "x" = language-side clusters, "y" = vision-side
+                       clusters; compute_alignment passes (vision, language), so "x" clusters y_feats
+    Returns a dict (numpy):
+        subsets (B, n) item indices; cells_selected (B, 2); curves_selected (B, n-1);
+        depths, cells_depth (D, 2), curves_depth (B, D, n-1);
+        class_keys ["source|C"], null_within (B, len(class_keys), n-1) mean over class_perms
+    """
+    from class_structure_control import spherical_kmeans, class_permutations, null_curves
+
+    if isinstance(x_feats, torch.Tensor):
+        x_feats = [x_feats[:, i, :] for i in range(x_feats.shape[1])]
+    if isinstance(y_feats, torch.Tensor):
+        y_feats = [y_feats[:, j, :] for j in range(y_feats.shape[1])]
+
+    def prep(f):
+        return F.normalize(f, p=2, dim=-1) if normalize else f
+
+    Lx, Ly = len(x_feats), len(y_feats)
+    pool = x_feats[0].shape[0]
+    n = subsample_size
+    assert n < pool, f"subsample size {n} must be smaller than the pool of {pool} items"
+    q = np.arange(1, n) / (n - 1)
+
+    selectable = np.ones((Lx, Ly), dtype=bool)
+    if later_layers:
+        selectable[: Lx // 2 + 1, :] = False
+        selectable[:, : Ly // 2 + 1] = False
+    cells_depth = np.array([(int(round(d * (Lx - 1))), int(round(d * (Ly - 1)))) for d in depths])
+    class_keys = [f"{s}|{c}" for s in class_sources for c in class_counts]
+
+    g = torch.Generator().manual_seed(seed)
+    subsets = np.zeros((n_subsamples, n), dtype=np.int32)
+    cells_selected = np.zeros((n_subsamples, 2), dtype=int)
+    curves_selected = np.zeros((n_subsamples, n - 1), dtype=np.float32)
+    curves_depth = np.zeros((n_subsamples, len(depths), n - 1), dtype=np.float32)
+    null_within = np.zeros((n_subsamples, len(class_keys), n - 1), dtype=np.float32)
+
+    for b in tqdm(range(n_subsamples), desc="subsamples", leave=False):
+        idx = torch.randperm(pool, generator=g)[:n].sort().values
+        subsets[b] = idx.numpy()
+        idx = idx.to(x_feats[0].device)
+        xs = [prep(f[idx]) for f in x_feats]
+        ys = [prep(f[idx]) for f in y_feats]
+        ones = torch.ones(1, n, device=idx.device)
+
+        curves = np.full((Lx, Ly, n - 1), np.nan, dtype=np.float32)
+        for i in range(Lx):
+            for j in range(Ly):
+                curves[i, j] = mutual_knn_all_k_grouped(xs[i], ys[j], ones)[0].cpu().numpy()
+        area = np.where(selectable, np.mean(curves - q, axis=-1), -np.inf)
+        i, j = np.unravel_index(np.argmax(area), area.shape)
+        cells_selected[b] = (i, j)
+        curves_selected[b] = curves[i, j]
+        curves_depth[b] = np.stack([curves[a, c] for a, c in cells_depth])
+
+        for kk, key in enumerate(class_keys):
+            src, C = key.split("|")
+            feats = ys[j] if src == "x" else xs[i]
+            labels = spherical_kmeans(feats, int(C), n_init=3, seed=seed + b)
+            perms = class_permutations(labels, class_perms, g)
+            null_within[b, kk] = null_curves(xs[i], ys[j], perms).mean(0)
+
+    return dict(
+        subsets=subsets, subsample_size=n, pool_size=pool, cells_selected=cells_selected,
+        curves_selected=curves_selected, depths=np.array(depths), cells_depth=cells_depth,
+        curves_depth=curves_depth, class_keys=class_keys, null_within=null_within,
+        class_perms=class_perms, seed=seed,
+    )
+
+
+def uncertainty_report(res, points=(0.01, 0.1, 0.3)):
+    """One-line summary: selection stability and 95% intervals of kappa (and kappa beyond class)."""
+    n = res["subsample_size"]
+    x = (np.arange(1, n) / (n - 1))[:-1]
+
+    def kappa(curves, ref=None):
+        ref = x if ref is None else ref[..., :-1]
+        return (curves[..., :-1] - ref) / (1 - ref)
+
+    def interval(k):
+        vals = np.stack([np.interp(points, x, row) for row in k])
+        lo, mid, hi = np.percentile(vals, [2.5, 50, 97.5], axis=0)
+        return " ".join(f"{p}: {m:.3f} [{a:.3f}, {c:.3f}]" for p, a, m, c in zip(points, lo, mid, hi))
+
+    cells, counts = np.unique(res["cells_selected"], axis=0, return_counts=True)
+    top = cells[np.argmax(counts)]
+    out = [f"selected cell {tuple(int(v) for v in top)} in {counts.max() / counts.sum():.0%} of subsets",
+           "kappa " + interval(kappa(res["curves_selected"]))]
+    for kk, key in enumerate(res["class_keys"]):
+        out.append(f"kappa beyond class {key} " + interval(kappa(res["curves_selected"], res["null_within"][:, kk])))
+    return "; ".join(out)
+
+
 def compute_alignment(
         x_feat_paths, 
         y_feat_paths, 
@@ -253,6 +362,11 @@ def compute_alignment(
         heldout_splits=10,
         control_depths=(0.5, 0.75, 1.0),
         seed=0,
+        uncertainty=False,
+        subsample_size=1024,
+        n_subsamples=100,
+        class_counts=(16, 32),
+        class_perms=5,
     ):
     """
     Args:
@@ -289,7 +403,7 @@ def compute_alignment(
     pbar = tqdm(total=len(y_feat_paths) * len(x_feat_paths))
 
     all_null = []
-    alignment_scores = None   # stays None in --layer-control mode, which saves its own results
+    alignment_scores = None   # stays None in --layer-control and --uncertainty modes, which save their own results
 
     for i, x_fp in enumerate(x_feat_paths):
         raw_x = torch.load(x_fp, map_location="cuda:0")["feats"]
@@ -326,6 +440,22 @@ def compute_alignment(
                 res.update({"x_model": x_fp, "y_model": y_fp})
                 np.save(save_path, res)
                 tqdm.write(f"[layer control] {x_model_name} x {y_model_name}: {layer_control_report(res)}")
+                pbar.update(1)
+                del y_feats
+                torch.cuda.empty_cache()
+                continue
+
+            if uncertainty:
+                res = subsample_uncertainty(
+                    y_feats, x_feats, subsample_size=subsample_size, n_subsamples=n_subsamples, seed=seed,
+                    depths=control_depths, class_counts=class_counts, class_perms=class_perms,
+                    later_layers=later_layers, normalize=True,
+                )
+                save_path = to_alignment_filename(out_dir, x_model_name, y_model_name, metric, topk, dist, n)
+                save_path = save_path.replace(".npy", f"_uncertainty_n{subsample_size}.npy")
+                res.update({"x_model": x_fp, "y_model": y_fp})
+                np.save(save_path, res)
+                tqdm.write(f"[uncertainty] {x_model_name} x {y_model_name}: {uncertainty_report(res)}")
                 pbar.update(1)
                 del y_feats
                 torch.cuda.empty_cache()
@@ -423,9 +553,17 @@ if __name__ == "__main__":
     parser.add_argument("--control-depths", type=str, default="0.5,0.75,1.0")
     parser.add_argument("--seed", type=int, default=0)
 
+    # uncertainty: repeat the pipeline on random subsets of a larger pool (mutual_knn_all_k only)
+    parser.add_argument("--uncertainty", action="store_true")
+    parser.add_argument("--subsample-size", type=int, default=1024)
+    parser.add_argument("--n-subsamples", type=int, default=100)
+    parser.add_argument("--class-counts", type=str, default="16,32", help="empty string skips the within-class null")
+    parser.add_argument("--class-perms", type=int, default=5)
+
     args = parser.parse_args()
-    if args.layer_control:
-        assert args.metric == "mutual_knn_all_k", "--layer-control requires --metric mutual_knn_all_k"
+    if args.layer_control or args.uncertainty:
+        assert not (args.layer_control and args.uncertainty), "use one of --layer-control and --uncertainty"
+        assert args.metric == "mutual_knn_all_k", "--layer-control and --uncertainty require --metric mutual_knn_all_k"
     
     if not args.precise:
         torch.set_float32_matmul_precision('high')
@@ -497,6 +635,11 @@ if __name__ == "__main__":
         heldout_splits=args.heldout_splits,
         control_depths=tuple(float(d) for d in args.control_depths.split(",")),
         seed=args.seed,
+        uncertainty=args.uncertainty,
+        subsample_size=args.subsample_size,
+        n_subsamples=args.n_subsamples,
+        class_counts=tuple(int(c) for c in args.class_counts.split(",") if c.strip()),
+        class_perms=args.class_perms,
     )
 
     # np.save(save_path, {
