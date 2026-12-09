@@ -139,6 +139,60 @@ def class_control_pair(vis, lang, layer_cells, num_classes, sources, labels_file
     return out
 
 
+def neighbor_class_share(feats, labels):
+    """
+    Share of each item's k nearest neighbors (cosine, self excluded) that are in the item's own class,
+    averaged over items, for k = 1..N-1. Random neighbors give sum_c n_c (n_c - 1) / (N (N - 1)).
+    """
+    X = F.normalize(feats.float(), dim=-1)
+    n = X.shape[0]
+    sim = X @ X.T
+    sim.fill_diagonal_(-float("inf"))
+    order = sim.argsort(dim=1, descending=True)[:, : n - 1]
+    lab = torch.as_tensor(np.asarray(labels), device=X.device, dtype=torch.long)
+    same = (lab[order] == lab[:, None]).float()
+    k = torch.arange(1, n, device=X.device, dtype=torch.float32)
+    return (same.cumsum(dim=1) / k).mean(0).cpu().numpy()
+
+
+def chance_class_share(labels):
+    counts = np.bincount(np.asarray(labels)).astype(float)
+    n = counts.sum()
+    return float(np.sum(counts * (counts - 1)) / (n * (n - 1)))
+
+
+def cluster_tightness_pair(vis, lang, layer_cells, label_sets):
+    """
+    For each layer pair and each stored labeling, the neighbor class share in the vision model and in the
+    language model. Own-side entries (vision model with vision-side clusters, language model with
+    language-side clusters) measure cluster tightness; cross entries measure how far one model's
+    neighborhoods follow the other model's clusters.
+    label_sets: {"layer|src|C": (N,) labels}
+    """
+    out = dict(layers=layer_cells, share={}, chance={})
+    for name, (i, j) in layer_cells.items():
+        for key, lab in label_sets.items():
+            if not key.startswith(name + "|"):
+                continue
+            out["chance"][key] = chance_class_share(lab)
+            out["share"][f"{key}|vision"] = neighbor_class_share(vis[i], lab)
+            out["share"][f"{key}|language"] = neighbor_class_share(lang[j], lab)
+    return out
+
+
+def tightness_report(res):
+    n = res["n"]
+    k10, parts = 9, []
+    for key, ch in res["chance"].items():
+        if not key.endswith("|16"):
+            continue
+        cl = int(round(n / int(key.split("|")[2]))) - 1
+        sv, sl = res["share"][f"{key}|vision"], res["share"][f"{key}|language"]
+        parts.append(f"{key}: vision {sv[k10]:.2f}/{sv[cl]:.2f}, language {sl[k10]:.2f}/{sl[cl]:.2f} "
+                     f"(k=10 / k=N/C; chance {ch:.3f})")
+    return "\n  ".join(parts)
+
+
 def report(res):
     n = res["n"]
     q = np.arange(1, n) / (n - 1)
@@ -175,6 +229,10 @@ def main():
     ap.add_argument("--n", type=int, default=None)
     ap.add_argument("--precise", action="store_true")
     ap.add_argument("--force_remake", action="store_true")
+    ap.add_argument("--tightness", action="store_true",
+                    help="cluster tightness: neighbor class share per model, for the class-control labels")
+    ap.add_argument("--class-control-dir", type=str, default=None,
+                    help="with --tightness: class-control results whose layer pairs and labels are reused")
     args = ap.parse_args()
 
     if not args.precise:
@@ -195,11 +253,41 @@ def main():
         x_name = READABLE_NAMES[llm]
         for lvm in lvms:
             y_name = READABLE_NAMES[lvm]
-            save_path = os.path.join(args.output_dir, f"{x_name}_{y_name}_mutual_knn_all_k_class_control.npy")
+            suffix = "cluster_tightness" if args.tightness else "class_control"
+            save_path = os.path.join(args.output_dir, f"{x_name}_{y_name}_mutual_knn_all_k_{suffix}.npy")
             if os.path.exists(save_path) and not args.force_remake:
                 pbar.update(1)
                 continue
             vis = load_layers(to_feature_filename(args.input_dir, "vision", lvm), args.n, args.precise)
+
+            if args.tightness:
+                cc = None
+                if args.class_control_dir is not None:
+                    cc = os.path.join(args.class_control_dir, f"{x_name}_{y_name}_mutual_knn_all_k_class_control.npy")
+                if cc is not None and os.path.exists(cc):
+                    prev = np.load(cc, allow_pickle=True).item()
+                    cells = {k: tuple(int(v) for v in c) for k, c in prev["layers"].items() if k in layer_names}
+                    label_sets = {k: v for k, v in prev["labels"].items() if k.split("|")[0] in cells}
+                else:
+                    tqdm.write(f"[tightness] no class-control result for {x_name} x {y_name}; refitting clusters")
+                    cells = {"last": (len(vis) - 1, len(lang) - 1)}
+                    if "selected" in layer_names:
+                        cells["selected"] = select_in_sample(vis, lang)
+                    label_sets = {}
+                    for name, (i, j) in cells.items():
+                        for src in sources:
+                            feats = lang[j] if src == "x" else vis[i]
+                            for C in num_classes:
+                                label_sets[f"{name}|{src}|{C}"] = spherical_kmeans(
+                                    F.normalize(feats, dim=-1), C, n_init=args.kmeans_init, seed=args.seed)
+                res = cluster_tightness_pair(vis, lang, cells, label_sets)
+                res.update(x_model=llm, y_model=lvm, n=vis[0].shape[0], seed=args.seed)
+                np.save(save_path, res)
+                tqdm.write(f"[tightness] {x_name} x {y_name}:\n  {tightness_report(res)}")
+                pbar.update(1)
+                del vis
+                torch.cuda.empty_cache()
+                continue
 
             cells = {}
             if "selected" in layer_names:

@@ -3,14 +3,20 @@
 # Every LLM x LVM pair in the val model set (the model-type ablation), WiT, N = 1024.
 # Run from the repository root.
 #
-# Current step: class-structure control (class_structure_control.py)
+# Current step: cluster tightness (class_structure_control.py --tightness)
+#   For each model and each class-control labeling, the share of each item's k nearest neighbors that lie
+#   in its own cluster, k = 1..N-1, in the vision model and in the language model. Reuses the layer pairs
+#   and k-means labels of the class-control results, so no clustering or permutations are rerun.
+#   Writes one {llm}_{lvm}_mutual_knn_all_k_cluster_tightness.npy per pair.
+#
+# Previous step (done; results in $CLASS_CONTROL_DIR): class-structure control (class_structure_control.py)
 #   Shuffles pairings only inside classes to measure how much of the alignment class membership alone
 #   explains, at C = 8 to 128 classes. Classes come from spherical k-means on each model's own features
 #   (language side and vision side separately). Uses the selected layer pair from the layer-control
 #   results below, and the last layer.
 #   Writes one {llm}_{lvm}_mutual_knn_all_k_class_control.npy per pair.
 #
-# Previous step (done; results in $LAYER_CONTROL_DIR): held-out layer selection and fixed-depth control
+# Earlier step (done; results in $LAYER_CONTROL_DIR): held-out layer selection and fixed-depth control
 #   1. held-out selection: per random half split of the query items, pick the layer pair on one half
 #      (largest area under NC) and score it on the other half, in both directions
 #   2. control: score layer pairs at fixed relative depths on all items, with no selection
@@ -24,7 +30,7 @@ cd geometry_aware_convergence
 LAYER_CONTROL_DIR=${LAYER_CONTROL_DIR:-/workspace/results/emily/mutual_knn_all_k_layer_control}
 SEED=${SEED:-0}
 
-# ---- previous step: held-out layer selection and fixed-depth control ----
+# ---- earlier step: held-out layer selection and fixed-depth control ----
 # HELDOUT_SPLITS=${HELDOUT_SPLITS:-10}
 # CONTROL_DEPTHS=${CONTROL_DEPTHS:-0.5,0.75,1.0}
 #
@@ -37,20 +43,32 @@ SEED=${SEED:-0}
 #   --seed "$SEED" \
 #   --output_dir "$LAYER_CONTROL_DIR"
 
-# ---- current step: class-structure control ----
+# ---- previous step: class-structure control ----
+# CLASS_CONTROL_DIR=${CLASS_CONTROL_DIR:-/workspace/results/emily/mutual_knn_all_k_class_control}
+# NUM_CLASSES=${NUM_CLASSES:-8,16,32,64,128}
+# LABEL_SOURCES=${LABEL_SOURCES:-x,y}       # x = language-side clusters, y = vision-side clusters
+# LAYERS=${LAYERS:-selected,last}
+# NUM_PERMS=${NUM_PERMS:-20}
+# LABELS_FILE=${LABELS_FILE:-}              # optional real labels: (N,) integers in item order
+#
+# python class_structure_control.py \
+#   --layer-control-dir "$LAYER_CONTROL_DIR" \
+#   --layers "$LAYERS" \
+#   --num-classes "$NUM_CLASSES" \
+#   --label-sources "$LABEL_SOURCES" \
+#   --num-permutations "$NUM_PERMS" \
+#   --seed "$SEED" \
+#   ${LABELS_FILE:+--labels-file "$LABELS_FILE"} \
+#   --output_dir "$CLASS_CONTROL_DIR"
+
+# ---- current step: cluster tightness ----
 CLASS_CONTROL_DIR=${CLASS_CONTROL_DIR:-/workspace/results/emily/mutual_knn_all_k_class_control}
-NUM_CLASSES=${NUM_CLASSES:-8,16,32,64,128}
-LABEL_SOURCES=${LABEL_SOURCES:-x,y}       # x = language-side clusters, y = vision-side clusters
+TIGHTNESS_DIR=${TIGHTNESS_DIR:-/workspace/results/emily/mutual_knn_all_k_cluster_tightness}
 LAYERS=${LAYERS:-selected,last}
-NUM_PERMS=${NUM_PERMS:-20}
-LABELS_FILE=${LABELS_FILE:-}              # optional real labels: (N,) integers in item order
 
 python class_structure_control.py \
-  --layer-control-dir "$LAYER_CONTROL_DIR" \
+  --tightness \
+  --class-control-dir "$CLASS_CONTROL_DIR" \
   --layers "$LAYERS" \
-  --num-classes "$NUM_CLASSES" \
-  --label-sources "$LABEL_SOURCES" \
-  --num-permutations "$NUM_PERMS" \
   --seed "$SEED" \
-  ${LABELS_FILE:+--labels-file "$LABELS_FILE"} \
-  --output_dir "$CLASS_CONTROL_DIR"
+  --output_dir "$TIGHTNESS_DIR"
