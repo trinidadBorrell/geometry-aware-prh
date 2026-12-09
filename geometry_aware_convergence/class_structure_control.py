@@ -83,6 +83,42 @@ def surviving_fraction(raw, null_within):
         return (raw - null_within) / (raw - q)
 
 
+def project_top(feats, dim):
+    """
+    Project onto the top-`dim` right singular vectors of the (uncentered) features. Without truncation this
+    is a rotation, so cosine kNN is unchanged; truncation only drops the low-variance directions. Features
+    whose width is already <= dim are returned unchanged.
+    """
+    X = feats.float()
+    if dim is None or X.shape[1] <= dim:
+        return X
+    _, _, Vh = torch.linalg.svd(X, full_matrices=False)
+    return X @ Vh[:dim].T
+
+
+def effective_rank(feats):
+    """Participation ratio of the squared singular values of the L2-normalized features."""
+    s2 = torch.linalg.svdvals(F.normalize(feats.float(), dim=-1)).double() ** 2
+    return float(s2.sum() ** 2 / (s2 ** 2).sum())
+
+
+def hubness(feats, k=10):
+    """Skewness of the k-occurrence distribution (how often each item is among others' k nearest neighbors)."""
+    X = F.normalize(feats.float(), dim=-1)
+    n = X.shape[0]
+    sim = X @ X.T
+    sim.fill_diagonal_(-float("inf"))
+    counts = torch.bincount(sim.topk(k, dim=1).indices.reshape(-1), minlength=n).double()
+    c = counts - counts.mean()
+    return float((c ** 3).mean() / (c ** 2).mean() ** 1.5)
+
+
+def geometry_stats(vis_feats, lang_feats):
+    return dict(width_vision=int(vis_feats.shape[1]), width_language=int(lang_feats.shape[1]),
+                eff_rank_vision=effective_rank(vis_feats), eff_rank_language=effective_rank(lang_feats),
+                hubness_vision=hubness(vis_feats), hubness_language=hubness(lang_feats))
+
+
 # ------------------------------------------------------------------------------- one model pair
 
 def load_layers(path, n, precise):
@@ -106,17 +142,23 @@ def select_in_sample(vis, lang):
 
 
 def class_control_pair(vis, lang, layer_cells, num_classes, sources, labels_file, num_permutations,
-                       kmeans_init, seed):
+                       kmeans_init, seed, project_dim=None):
     """
     vis, lang: lists of (N, D) feature tensors, one per layer (already outlier-clipped)
     layer_cells: {layer_name: (vision_layer, language_layer)}
+    project_dim: if set, both sides are projected onto their top-`project_dim` directions first; the
+    geometry statistics are stored before ("geometry_full") and after ("geometry") projection
     """
     gen = torch.Generator().manual_seed(seed)
     n = vis[0].shape[0]
-    out = dict(layers=layer_cells, raw={}, null_global={}, labels={}, null_within={}, null_within_sd={})
+    out = dict(layers=layer_cells, raw={}, null_global={}, labels={}, null_within={}, null_within_sd={},
+               geometry={}, geometry_full={})
     for name, (i, j) in layer_cells.items():
-        A = F.normalize(vis[i], dim=-1)
-        B = F.normalize(lang[j], dim=-1)
+        A = F.normalize(project_top(vis[i], project_dim), dim=-1)
+        B = F.normalize(project_top(lang[j], project_dim), dim=-1)
+        out["geometry"][name] = geometry_stats(A, B)
+        if project_dim is not None:
+            out["geometry_full"][name] = geometry_stats(vis[i], lang[j])
         out["raw"][name] = overlap_curve(A, B)
         glob_perms = torch.stack([torch.randperm(n, generator=gen) for _ in range(num_permutations)])
         out["null_global"][name] = null_curves(A, B, glob_perms).mean(0)
@@ -231,6 +273,8 @@ def main():
     ap.add_argument("--force_remake", action="store_true")
     ap.add_argument("--tightness", action="store_true",
                     help="cluster tightness: neighbor class share per model, for the class-control labels")
+    ap.add_argument("--project-dim", type=int, default=None,
+                    help="projection control: project both sides onto their top-d singular directions first")
     ap.add_argument("--class-control-dir", type=str, default=None,
                     help="with --tightness: class-control results whose layer pairs and labels are reused")
     args = ap.parse_args()
@@ -254,6 +298,8 @@ def main():
         for lvm in lvms:
             y_name = READABLE_NAMES[lvm]
             suffix = "cluster_tightness" if args.tightness else "class_control"
+            if args.project_dim is not None and not args.tightness:
+                suffix += f"_proj{args.project_dim}"
             save_path = os.path.join(args.output_dir, f"{x_name}_{y_name}_mutual_knn_all_k_{suffix}.npy")
             if os.path.exists(save_path) and not args.force_remake:
                 pbar.update(1)
@@ -304,8 +350,8 @@ def main():
                 cells["last"] = (len(vis) - 1, len(lang) - 1)
 
             res = class_control_pair(vis, lang, cells, num_classes, sources, args.labels_file,
-                                     args.num_permutations, args.kmeans_init, args.seed)
-            res.update(x_model=llm, y_model=lvm, n=vis[0].shape[0], num_classes=num_classes,
+                                     args.num_permutations, args.kmeans_init, args.seed, args.project_dim)
+            res.update(x_model=llm, y_model=lvm, n=vis[0].shape[0], num_classes=num_classes, project_dim=args.project_dim,
                        sources=sources, num_permutations=args.num_permutations, seed=args.seed)
             np.save(save_path, res)
             tqdm.write(f"[class control] {x_name} x {y_name}:\n  {report(res)}")
