@@ -289,6 +289,7 @@ def compute_alignment(
     pbar = tqdm(total=len(y_feat_paths) * len(x_feat_paths))
 
     all_null = []
+    alignment_scores = None   # stays None in --layer-control mode, which saves its own results
 
     for i, x_fp in enumerate(x_feat_paths):
         raw_x = torch.load(x_fp, map_location="cuda:0")["feats"]

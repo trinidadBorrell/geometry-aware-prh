@@ -1,27 +1,56 @@
 #!/usr/bin/env bash
-# Held-out layer selection and fixed-depth layer control for null-calibrated mutual kNN over all k.
+# Controls for null-calibrated mutual kNN over all k.
 # Every LLM x LVM pair in the val model set (the model-type ablation), WiT, N = 1024.
+# Run from the repository root.
+#
+# Current step: class-structure control (class_structure_control.py)
+#   Shuffles pairings only inside classes to measure how much of the alignment class membership alone
+#   explains, at C = 8 to 128 classes. Classes come from spherical k-means on each model's own features
+#   (language side and vision side separately). Uses the selected layer pair from the layer-control
+#   results below, and the last layer.
+#   Writes one {llm}_{lvm}_mutual_knn_all_k_class_control.npy per pair.
+#
+# Previous step (done; results in $LAYER_CONTROL_DIR): held-out layer selection and fixed-depth control
 #   1. held-out selection: per random half split of the query items, pick the layer pair on one half
 #      (largest area under NC) and score it on the other half, in both directions
 #   2. control: score layer pairs at fixed relative depths on all items, with no selection
-# Neighbors are found among all N items; the null is the exact k/(N-1), so no permutations run.
-# Writes one {llm}_{lvm}_mutual_knn_all_k_k10_layer_control.npy per pair.
-# Run from the repository root.
+#   Neighbors are found among all N items; the null is the exact k/(N-1), so no permutations run.
+#   Writes one {llm}_{lvm}_mutual_knn_all_k_k10_layer_control.npy per pair.
 set -euo pipefail
 
 pip install -r requirements.txt
 cd geometry_aware_convergence
 
-OUT_PATH=${OUT_PATH:-/workspace/results/emily/mutual_knn_all_k_layer_control}
-HELDOUT_SPLITS=${HELDOUT_SPLITS:-10}
-CONTROL_DEPTHS=${CONTROL_DEPTHS:-0.5,0.75,1.0}
+LAYER_CONTROL_DIR=${LAYER_CONTROL_DIR:-/workspace/results/emily/mutual_knn_all_k_layer_control}
 SEED=${SEED:-0}
 
-python measure_alignment.py \
-  --modality_x language --modality_y vision \
-  --metric mutual_knn_all_k \
-  --layer-control \
-  --heldout-splits "$HELDOUT_SPLITS" \
-  --control-depths "$CONTROL_DEPTHS" \
+# ---- previous step: held-out layer selection and fixed-depth control ----
+# HELDOUT_SPLITS=${HELDOUT_SPLITS:-10}
+# CONTROL_DEPTHS=${CONTROL_DEPTHS:-0.5,0.75,1.0}
+#
+# python measure_alignment.py \
+#   --modality_x language --modality_y vision \
+#   --metric mutual_knn_all_k \
+#   --layer-control \
+#   --heldout-splits "$HELDOUT_SPLITS" \
+#   --control-depths "$CONTROL_DEPTHS" \
+#   --seed "$SEED" \
+#   --output_dir "$LAYER_CONTROL_DIR"
+
+# ---- current step: class-structure control ----
+CLASS_CONTROL_DIR=${CLASS_CONTROL_DIR:-/workspace/results/emily/mutual_knn_all_k_class_control}
+NUM_CLASSES=${NUM_CLASSES:-8,16,32,64,128}
+LABEL_SOURCES=${LABEL_SOURCES:-x,y}       # x = language-side clusters, y = vision-side clusters
+LAYERS=${LAYERS:-selected,last}
+NUM_PERMS=${NUM_PERMS:-20}
+LABELS_FILE=${LABELS_FILE:-}              # optional real labels: (N,) integers in item order
+
+python class_structure_control.py \
+  --layer-control-dir "$LAYER_CONTROL_DIR" \
+  --layers "$LAYERS" \
+  --num-classes "$NUM_CLASSES" \
+  --label-sources "$LABEL_SOURCES" \
+  --num-permutations "$NUM_PERMS" \
   --seed "$SEED" \
-  --output_dir "$OUT_PATH"
+  ${LABELS_FILE:+--labels-file "$LABELS_FILE"} \
+  --output_dir "$CLASS_CONTROL_DIR"
