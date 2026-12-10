@@ -147,7 +147,7 @@ def stage_vit(args) -> None:
     df = pd.read_parquet(args.out / "d2.parquet", columns=["file"])
     images = Images(args.raw / "val2017", df["file"].tolist())
     for key, name in VITS_5K.items():
-        if (args.out / "features" / f"{key}__d2l.pt").exists():
+        if args.only_1024 or (args.out / "features" / f"{key}__d2l.pt").exists():
             continue
         feats = X16.vit_cls(name, images, args.batch, "cuda")  # [n, L, d]
         X16.save(args.out, key, "d2", feats, None, {"model": name, "source": "COCO val2017"})
@@ -188,6 +188,7 @@ def main() -> None:
     p.add_argument("--cache", type=Path, default=Path("/root/exp034/activations"))
     p.add_argument("--scratch", type=Path, default=Path("/root/exp034"))
     p.add_argument("--batch", type=int, default=8)
+    p.add_argument("--only-1024", action="store_true", help="vit: skip DINOv2/CLIP on COCO-5k (exp-037)")
     a = p.parse_args()
     {"data": stage_data, "vit": stage_vit}[a.stage](a)
 

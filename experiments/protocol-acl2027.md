@@ -221,4 +221,7 @@ Items to which no rule applies are excluded. N is SugarCrepe's own negative.
 
 ## Changelog
 
-(none)
+- **2026-12-10, before any E1 data (compute).**
+  - **CKA null of the max:** uses 20 permutations, not 200. 200 would cost about 30 GPU-hours at n = 10,240 (measured: about 10 ms per text layer per permutation on the pod GPU). Mutual kNN, the primary measure, keeps 200.
+  - **Robustness protocol (§5.2):** the development sets are scored against DINOv2-g only, the primary vision model.
+- **2026-12-10, E3 deferred.** Rule-built P3 failed gate G1 (116 of 568 swap_exact images; 171 on swap). E3 is paused until the other experiments are done; no image was scored.
