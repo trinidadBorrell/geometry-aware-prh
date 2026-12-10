@@ -1,0 +1,224 @@
+# Analysis protocol for the ACL 2027 experiments (E1–E4), fixed before the runs
+
+Frozen 2026-12-10, before any E1–E3 data existed. The commit that adds this file is the timestamp.
+
+**Changes after this commit** go in the changelog at the end, each with its date and reason.
+
+**Status of analyses:** an analysis not listed here is exploratory, and the paper labels it as such.
+
+## 1. Data
+
+| Set | Images (evaluation) | Caption conditions |
+|---|---|---|
+| WIT-10k | the exp-016 set: Koepke et al.'s recaptioned WIT, first 10,240 rows | `orig`; Gemini `g1` (first sentence), `g3` (first 3 sentences), `gfull` |
+| DOCCI | 10,240 images drawn with seed 0 from train + test (the images with descriptions) | `d1` (first sentence), `d3` (first 3 sentences), `dfull` |
+| COCO-5k | val2017, all 5,000 images | caption 1 (lowest annotation id) |
+| WIT-1024, COCO-1024 | as in exp-031 / exp-034 C | original caption / caption 1 |
+| SugarCrepe++ | swap_att + swap_obj, one item per image | P1, P2, N, P3 (§6) |
+
+**Sentence splitting:** spaCy `en_core_web_sm` sentencizer. A caption with fewer sentences than the condition keeps all of its sentences.
+
+**DOCCI development set:** the remaining DOCCI images. It is used only for the robustness protocol (§5.2).
+
+## 2. Models
+
+**Core LLMs (10):**
+
+| Family | Small | Large |
+|---|---|---|
+| BLOOMZ | bigscience/bloomz-1b7 | bigscience/bloomz-7b1 |
+| OpenLLaMA | openlm-research/open_llama_3b | openlm-research/open_llama_7b |
+| Llama-3 | unsloth/Llama-3.2-3B | NousResearch/Meta-Llama-3.1-8B |
+| Qwen2.5 | Qwen/Qwen2.5-1.5B | Qwen/Qwen2.5-7B |
+| Gemma-2 | unsloth/gemma-2-2b | unsloth/gemma-2-9b |
+
+Gemma-2 runs with eager attention.
+
+**LLM features:** bf16, every hidden state including layer 0, mean over all non-padding tokens (BOS included), PRH preprocessing (clamp at q = 0.95, l2 norm).
+
+**Core vision models (CLS unless noted):**
+
+| Model | Notes |
+|---|---|
+| `vit_giant_patch14_dinov2.lvd142m` | **primary** |
+| `vit_huge_patch14_224.mae` | |
+| `facebook/ijepa_vith14_1k` | patch mean |
+| `vit_large_patch16_224.augreg_in21k` | |
+| `vit_huge_patch14_clip_224.laion2b` | reference; never pooled with the vision-only models |
+
+**Vision layers:** 7 evenly spaced blocks, as in exp-016.
+
+**Extended capability panel:** the 15 LLMs of exp-031, plus:
+
+| Family | Additions |
+|---|---|
+| Pythia-deduped | 410M, 1.4B, 2.8B, 6.9B, 12B |
+| Qwen2.5 | 0.5B, 3B |
+| Llama-3.2 | 1B |
+| Gemma-2 | 2B |
+| OLMo-2 | 1B, 7B, 13B |
+
+It is scored against PRH's 17 ViTs on WIT-1024 and COCO-1024.
+
+## 3. Representations (no selection among variants)
+
+| Rung | Definition |
+|---|---|
+| `tfidf` (primary lexical) | word unigrams, lowercase, sklearn default token pattern, sublinear TF, smoothed IDF fitted on the condition's own captions, l2 rows, no stopword list, min_df = 1 |
+| `bow` | binary word presence, l2 rows |
+| sensitivity (appendix only) | raw-TF TF-IDF; TF-IDF with sklearn's English stopwords; 1–2-gram TF-IDF (min_df = 2) |
+| `glove` (primary static) | GloVe 6B-300d, IDF-weighted mean of in-vocabulary words, l2 |
+| `wiki300` | PPMI-SVD on Wikipedia (exp-029 wiki-10x), d = 300 |
+| `domain300` | PPMI-SVD, d = 300, fitted on held-out captions of the same regime: WIT captions outside the evaluation set, COCO train2017, DOCCI dev, Gemini captions outside the evaluation set |
+| `emb` | LLM layer 0 (input embeddings, pooled as above) |
+| `shuf` | LLM on whole-word shuffles (`geoprh.word_shuffle`, rng keyed by seed and row) |
+| `intact` | LLM on the original caption |
+
+**Shuffle seeds:**
+- 0–4 for `orig`, COCO, `g1`, `d1`;
+- 0–2 for `g3`, `gfull`, `d3`, `dfull`;
+- seeds 0–2 on WIT-1024 and COCO-1024.
+
+The shuffled score uses per-item overlaps averaged over seeds. Its CKA is the mean over seeds.
+
+## 4. Measures
+
+All measures come from `geoprh.metrics`:
+
+| Measure | Role | Chance level |
+|---|---|---|
+| mutual kNN, k = 10 | **primary** | k/(n − 1) |
+| mutual kNN, k = 100 | secondary | k/(n − 1) |
+| linear CKA | secondary | exact permutation mean |
+
+**Calibrated score:** raw score minus its chance level.
+
+**Ties:** broken with `tie_seed = 0` for every representation.
+
+## 5. Layers and selection
+
+### 5.1 Primary protocol: full data, the same rule for every representation
+
+**Levels:**
+- **Statistic:** the max over the representation's layer grid, which is all LLM layers × 7 vision layers. Lexical and static rungs have one text layer.
+- **Calibration:** subtract the mean of the permutation null of that max: Gröger et al. Algorithm 2, 200 permutations, one permutation applied to all layers.
+- **Exception:** n ≥ 5,000 with lexical rungs only, where the exact null of each cell may be used. The max over 7 vision layers is then calibrated with 200 permutations as well.
+
+**Paired contrasts between conditions of the same LLM** (intact vs shuffled, P1/P3/N):
+- one (text layer, vision layer) cell per LLM × vision model × measure;
+- the cell is chosen on the mean over the contrasted conditions;
+- the same cell is used for every condition.
+
+### 5.2 Robustness protocol (appendix)
+
+1. **Development/evaluation split:** layers are chosen on an equal-size disjoint development sample and applied to the evaluation set.
+   - WIT: rows 10,240–20,479 of the recaptioned set;
+   - COCO: 5,000 train2017 images;
+   - DOCCI: the dev remainder.
+2. **Fixed readout:** LLM relative depth 0.75 against the last stored vision layer.
+
+**Claim robustness:** a headline claim is robust if its sign is unchanged under both.
+
+## 6. SugarCrepe++ control P3 (E3)
+
+**What P3 is:** P1's words rearranged without changing the meaning, built by rule from spaCy's dependency parse. Two rules are allowed:
+
+- **(a) Coordination:** two coordinated noun phrases are swapped with their modifiers ("A and B" → "B and A").
+- **(b) Symmetric relation:** "X next to / beside / near / with Y" → "Y … X".
+
+Items to which no rule applies are excluded. N is SugarCrepe's own negative.
+
+**Item set:** swap_exact items that admit P3.
+
+### Text-only gates (before any image is scored)
+
+| Gate | Requirement |
+|---|---|
+| G1 | at least 300 images |
+| G2 | the same words: P3's word multiset equals P1's for every item |
+| G3 | median share of 10-NN captions kept vs P1 in each core LLM's space (relative depth 0.75): P3 within ±0.10 of N |
+
+**If G3 fails:** stratify by P1 length (words), a covariate fixed before the edit. Do not bin by displacement.
+
+### Human check
+
+- Two annotators judge 200 random items.
+- Each annotator sees one caption (P3 or N, shuffled and blind) with its image.
+- Question: "Is the caption true of the image?"
+- **Reported:** Cohen's κ and accuracy.
+- **Dropped:** P3 items judged false by both annotators, and N items judged true by both.
+
+### Primary test (H1)
+
+- Per LLM: Δ = calibrated mutual 10-NN(P3) − (N), DINOv2-g, paired bootstrap over images (2,000 resamples).
+- **H1 holds if** Δ > 0 with its 95% CI excluding 0 in at least one model of at least 4 of the 5 families, and the LLM-level bootstrap mean Δ excludes 0.
+- **Lexical rungs** must give Δ = 0 exactly. The 1–2-gram rung is the placebo.
+
+### Secondary and exploratory tests
+
+- **Secondary (H2):** P1 − P3 vs P1 − P2. The 358-item no-style-word subset of the exp-033 audit is a prespecified subgroup.
+- **Exploratory (H3):** Δ against HellaSwag across the core LLMs, with family fixed effects.
+
+## 7. Uncertainty
+
+| Quantity | Method |
+|---|---|
+| mutual kNN | paired bootstrap over images, 2,000 resamples, from stored per-item overlaps |
+| CKA | delete-1/20 block jackknife over images (seeded blocks) |
+| quantities across LLMs | bootstrap over LLMs (2,000), all vision models kept per LLM |
+
+**Intervals:** 95%.
+
+**No percentile bootstrap for CKA:** duplicated images bias CKA in with-replacement resamples, so CKA uses the jackknife.
+
+## 8. Capability (E2)
+
+**Primary measure:** HellaSwag 0-shot accuracy, lm-eval-harness, the `bench.py` settings of exp-031.
+
+**Sensitivity:** ARC-Challenge, LogiQA2, WikiText (Gemma-2-9B's WikiText stays excluded), MMLU if run.
+
+**Primary estimand:**
+- G_l = mean over vision models of (intact − shuffled), the per-LLM order increment, per dataset (WIT-1024, COCO-1024);
+- β_w: the slope of G_l on HellaSwag with family fixed effects.
+- **Inference:**
+  - bootstrap over LLMs;
+  - a permutation test with capability permuted within family (10,000 permutations).
+
+**Also reported:**
+- the pooled slope;
+- the between-family slope (family means);
+- leave-one-family-out;
+- without BLOOMZ;
+- a mixed model y ~ cap × cond + (1 + cond | LLM) + (1 + cond | ViT).
+
+**Capability claim:** made only if β_w's 95% CI excludes 0 on both datasets.
+
+**No slope-vs-slope inference:** the interaction is tested directly. Separate intervals for intact and shuffled slopes are never compared.
+
+## 9. Pre-stated readouts and decision rules
+
+| ID | Readout | Rule |
+|---|---|---|
+| R1 | regime dependence | per regime, paired (intact − `glove`) and (intact − `domain300`) at k = 10, per core LLM × DINOv2-g |
+| R1-DOCCI | generalisation beyond generated captions | holds if (intact − `domain300`) has its 95% CI inside ±0.02 for ≥ 8/10 LLMs on DINOv2-g and for ≥ 3/4 vision-only models (median LLM) |
+| R2 | contextual reading without order | (`shuf` − `emb`) and (`shuf` − `glove`) per LLM and regime |
+| R3 | order increment | (`intact` − `shuf`) per LLM and regime; along the truncation ladder |
+| R4 | depth | per-layer paired (`intact` − `shuf`) profiles. **Consistent** if the first layer whose CI excludes 0 agrees within 0.3 relative depth for at least half the LLMs; otherwise appendix only |
+
+**Gates on 2026-12-22:**
+- **G-comp** = H1 holds;
+- **G-cap** = the capability claim holds.
+
+## 10. Stop conditions
+
+| Condition | Action |
+|---|---|
+| WIT-orig lexical ties at the 10th neighbour above 10% | report lexical mutual kNN as the mean over 20 tie seeds |
+| P3 gates G1/G2 fail | compositionality is appendix-only |
+| H1 fails | report the null; drop RQ4 from the thesis |
+| R4 inconsistent | depth is appendix-only |
+| G-cap fails | capability-free claim only |
+
+## Changelog
+
+(none)
