@@ -57,12 +57,26 @@ def build_cache(feats: torch.Tensor, k: int = 10) -> ModelCache:
     return ModelCache(masks=masks, grams=torch.stack(grams), k=k)
 
 
+def _cpu_cka_grid(xa: torch.Tensor, xb: torch.Tensor, perm: torch.Tensor | None) -> torch.Tensor:
+    """<Kc_i, Kc_j>_F accumulated in float64. A float32 flattened product on the CPU drifts at
+    large n, by -1.4% (8 threads) to -29% (1 thread) at n = 10240 (geoprh.metrics docstring)."""
+    out = torch.empty(xa.shape[0], xb.shape[0], dtype=torch.float64)
+    for j, x in enumerate(xb):
+        x = x if perm is None else x[perm][:, perm]
+        for i, y in enumerate(xa):
+            out[i, j] = (y * x).sum(dtype=torch.float64)
+    return out.float()
+
+
 def scores(a: ModelCache, b: ModelCache, perm: torch.Tensor | None = None) -> dict:
     """{metric: [La, Lb]} for A against B (B's rows permuted by `perm` if given)."""
     n = a.masks.shape[1]
     out = {}
     for metric, xa, xb in (("mutual_knn", a.masks, b.masks), ("cka_lin", a.grams, b.grams)):
-        if perm is None:
+        if metric == "cka_lin" and xa.device.type == "cpu":
+            # kNN masks are 0/1 with sums <= n k < 2^24, exact in float32; CKA is not
+            s = _cpu_cka_grid(xa, xb, perm)
+        elif perm is None:
             s = xa.flatten(1) @ xb.flatten(1).T
         else:  # one layer of B permuted at a time: a full permuted copy is [Lb, n, n] (GBs)
             s = torch.stack([xa.flatten(1) @ x[perm][:, perm].flatten() for x in xb], 1)
