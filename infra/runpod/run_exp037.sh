@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # exp-037 (E2, protocol-acl2027.md §8): the extended capability panel on WIT-1024 and COCO-1024.
-# All 27 LLMs (exp-031's 15 + 12 new) are re-extracted on this one GPU: intact ("reext") and
+# All 19 LLMs (exp-031's 15 + Qwen2.5-0.5B/3B, Llama-3.2-1B, Gemma-2-2B) are re-extracted on this one GPU: intact ("reext") and
 # whole-word shuffles with seeds 0-2, then PRH-style calibration against PRH's 17 ViTs (Groger
-# Algorithm 2, 200 permutations), then lm-eval benchmarks for the 12 new LLMs (exp-031 bench.py).
+# Algorithm 2, 200 permutations), then lm-eval benchmarks for the 4 new LLMs (exp-031 bench.py).
 # Launch detached after setup_pod.sh:
 #   ssh root@<ip> -p <port> "cd /root/geometry-aware-prh && setsid nohup bash infra/runpod/run_exp037.sh > /workspace/results/oddharak/exp-037.log 2>&1 < /dev/null & disown"
 # STAGES: coco (COCO data + 17 ViTs on COCO-1024), extract, score, bench. Each resumable.
@@ -21,7 +21,7 @@ STAGES=${STAGES:-coco,extract,score,bench}
 GRACE=${GRACE:-600}
 X31=experiments/exp-031-shuffled-capability
 OLD="bigscience/bloomz-560m bigscience/bloomz-1b1 bigscience/bloomz-1b7 bigscience/bloomz-3b bigscience/bloomz-7b1 openlm-research/open_llama_3b openlm-research/open_llama_7b openlm-research/open_llama_13b huggyllama/llama-7b huggyllama/llama-13b Qwen/Qwen2.5-1.5B Qwen/Qwen2.5-7B unsloth/Llama-3.2-3B NousResearch/Meta-Llama-3.1-8B unsloth/gemma-2-9b"
-NEW="EleutherAI/pythia-410m-deduped EleutherAI/pythia-1.4b-deduped EleutherAI/pythia-2.8b-deduped EleutherAI/pythia-6.9b-deduped EleutherAI/pythia-12b-deduped Qwen/Qwen2.5-0.5B Qwen/Qwen2.5-3B unsloth/Llama-3.2-1B unsloth/gemma-2-2b allenai/OLMo-2-0425-1B allenai/OLMo-2-1124-7B allenai/OLMo-2-1124-13B"
+NEW="Qwen/Qwen2.5-0.5B Qwen/Qwen2.5-3B unsloth/Llama-3.2-1B unsloth/gemma-2-2b"
 LLMS=${LLMS:-"$OLD $NEW"}
 TRANSFORMS="reext shufw0 shufw1 shufw2"
 export HF_HUB_ENABLE_HF_TRANSFER=0 TOKENIZERS_PARALLELISM=false

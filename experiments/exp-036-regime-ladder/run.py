@@ -42,15 +42,13 @@ CORE_LLMS = [
     "Qwen/Qwen2.5-1.5B", "Qwen/Qwen2.5-7B",
     "unsloth/gemma-2-2b", "unsloth/gemma-2-9b",
 ]  # fmt: skip
-LONG = {"g3", "gfull", "d3", "dfull"}
+LONG = {"gfull", "dfull"}
 FIT = {  # set -> held-out fit corpus for domain300
     "orig": ("wit_fit.parquet", "caption"),
-    "g1": ("wit_fit.parquet", "gemini_caption"),
-    "g3": ("wit_fit.parquet", "gemini_caption"),
     "gfull": ("wit_fit.parquet", "gemini_caption"),
     "c1": ("coco_fit.txt", None),
-    "d1": ("docci_dev", None), "d3": ("docci_dev", None), "dfull": ("docci_dev", None),
-}  # fmt: skip
+    "dfull": ("docci_dev", None),
+}
 
 
 def _module(name: str, path: Path):
@@ -102,12 +100,14 @@ def captions(a, ds: str, role: str):
 
 
 class Store:
-    def __init__(self, out: Path):
+    """rows-<shard>.jsonl per pod (no two pods append to one file); all shards count as done."""
+
+    def __init__(self, out: Path, shard: str):
         self.out = out
-        self.rows = out / "rows.jsonl"
+        self.rows = out / f"rows-{shard}.jsonl"
         self.done = set()
-        if self.rows.exists():
-            for line in self.rows.read_text().splitlines():
+        for f in out.glob("rows-*.jsonl"):
+            for line in f.read_text().splitlines():
                 r = json.loads(line)
                 self.done.add((r["dataset"], r["role"], r["set"], r["rung"]))
 
@@ -318,7 +318,7 @@ def llm_layers(model, tok, texts: list[str], budget: int) -> list[torch.Tensor]:
 def stage_llm(a, store) -> None:
     from geoprh.word_shuffle import shuffle_texts
 
-    checks_f = a.out / "checks.json"
+    checks_f = a.out / f"checks-{a.shard}.json"
     checks = json.loads(checks_f.read_text()) if checks_f.exists() else {}
     for ds in a.datasets:
         caps = captions(a, ds, a.role)
@@ -345,7 +345,7 @@ def stage_llm(a, store) -> None:
                 for t in targets:
                     ri, rs = SC.score(t, rep_i, p_knn, p_cka), SC.score(t, rep_s, p_knn, p_cka, seed=1)
                     key = f"{repo}/{ds}/{a.role}/{cset}/{t.short}"
-                    if t.short == "dinov2g" and cset == caps.columns[0] and a.role == "eval":
+                    if a.check and not checks and t.short == "dinov2g" and a.role == "eval":
                         check_first(t, intact, ri, checks, key)
                         checks_f.write_text(json.dumps(checks, indent=1))
                     ci, cs = cells_of(ri, t.n), cells_of(rs, t.n)
@@ -401,13 +401,15 @@ def main() -> None:
     p.add_argument("--role", default="eval", choices=["eval", "dev"])
     p.add_argument("--llms", type=lambda s: [x for x in s.split(",") if x], default=CORE_LLMS)
     p.add_argument("--p-knn", type=int, default=200)
-    p.add_argument("--p-cka", type=int, default=20)
+    p.add_argument("--p-cka", type=int, default=200)
+    p.add_argument("--shard", default="0", help="this pod's name for its rows file")
+    p.add_argument("--check", action="store_true", help="float64 check of the first LLM cell (once)")
     p.add_argument("--tokens", type=int, default=16000, help="tokens per forward batch")
     p.add_argument("--drop-weights", action="store_true", help="delete downloaded weights after use")
     a = p.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = False
     a.out.mkdir(parents=True, exist_ok=True)
-    store = Store(a.out)
+    store = Store(a.out, a.shard)
     for s in a.stages.split(","):
         log(f"stage {s}")
         {"lexical": stage_lexical, "llm": stage_llm}[s](a, store)

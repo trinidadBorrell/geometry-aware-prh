@@ -62,3 +62,33 @@ def test_jackknife_blocks():
     block = torch.randperm(300, generator=torch.Generator().manual_seed(0)) % 5
     keep = (block != 0).nonzero().squeeze(1)
     assert abs(jk[(1, 2)][0] - M.cka_calibrated(txt[0][1][keep], vis[2][keep])) < 1e-5
+
+
+def test_cka_null_max_gram_path():
+    vis, txt = _data(seed=4)
+    t = S.Target.build("v", vis, ["0", "1", "2"], "cpu")
+    r = S.TextRep(txt, "cpu")
+    g = torch.Generator().manual_seed(5)
+    perms = [torch.randperm(300, generator=g) for _ in range(3)]
+    mx, mx0 = S.cka_null_max(t, r, perms)
+    for j, p in enumerate(perms):
+        grid = S.cka_grid(t, r, p)
+        assert abs(float(mx[j]) - float(grid.max())) < 1e-6
+        assert abs(float(mx0[j]) - float(grid[0].max())) < 1e-6
+
+
+def test_knn_null_matches_knn_sweep():
+    """Permuted mutual kNN equals exp-017's knn_sweep (which pairs A's i with B's pi[i])."""
+    from geoprh import knn_sweep as ksw
+
+    vis, txt = _data(seed=6)
+    t = S.Target.build("v", vis, ["0", "1", "2"], "cpu")
+    r = S.TextRep(txt[:1], "cpu")
+    a = ksw.build_sweep_cache(vis, 100)
+    b = ksw.build_sweep_cache(txt[0], 100)
+    perm = torch.randperm(300, generator=torch.Generator().manual_seed(7))
+    inv = torch.empty_like(perm)
+    inv[perm] = torch.arange(300)
+    got = S.knn_items(t, r, perm).mean(-1)  # [ks, Lt, Lv]
+    want = ksw.scores(a, b, list(S.KS), inv).transpose(1, 2)  # image u <-> text inv[u]
+    assert torch.allclose(got, want, atol=1e-6)

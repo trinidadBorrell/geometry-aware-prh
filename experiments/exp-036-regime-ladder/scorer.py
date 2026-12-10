@@ -9,9 +9,15 @@ A representation with several seeds (word shuffles) is the mean over seeds, per 
 kNN and per cell for CKA.
 
 Null of the max (Groger et al. Algorithm 2): one permutation of the images is applied to every
-cell of every seed; the statistic is the max over cells of the seed-mean score. 200 permutations
-for mutual kNN, 20 for CKA (protocol changelog 2026-12-10). The same permutations also give the
-null of the max over the first text layer only (`emb`: LLM layer 0 is the input-embedding rung).
+cell of every seed; the statistic is the max over cells of the seed-mean score; 200 permutations
+for both measures. The same permutations also give the null of the max over the first text layer
+only (`emb`: LLM layer 0 is the input-embedding rung).
+
+Permutations are applied without recomputing features, as `knn_sweep` (exp-017) and
+`layer_calibration` (exp-016) do: mutual kNN permutes the text side's neighbour lists; CKA
+reindexes unit-norm centred Gram matrices (Kc[p][:, p]) and takes all text x vision layer dot
+products as one float32 matrix product per 4M-entry chunk, summed in float64 (6e-8 from
+float64 CKA at n = 10240, tests/test_exp036_scorer.py and the 2026-12-10 check).
 
 Per-item outputs (for paired bootstraps, protocol §7) are written by the caller from `items`,
 the per-item overlaps of every cell, [ks, Lt, Lv, n] float32 on the device.
@@ -50,7 +56,7 @@ class Target:
         return self.ranks.shape[1]
 
     @classmethod
-    def build(cls, short: str, layers: list[torch.Tensor], names, dev, k_max: int = max(KS)):
+    def build(cls, short: str, layers: list[torch.Tensor], names, dev, k_max: int = max(KS), grams=True):
         n = layers[0].shape[0]
         ranks = torch.full((len(layers), n, n), k_max, dtype=torch.int16, device=dev)
         order = torch.arange(k_max, dtype=torch.int16, device=dev).expand(n, k_max)
@@ -63,7 +69,9 @@ class Target:
             tr.append(float((c * c).sum()))
             nrm.append(float(_gram_norm(c)))
             yc.append(c.float())
-        return cls(short, list(names), ranks, yc, tr, nrm)
+        t = cls(short, list(names), ranks, yc, tr, nrm)
+        t.grams = torch.stack([unit_gram(c) for c in yc]) if grams else None  # [Lv, n, n]
+        return t
 
     @property
     def ycat(self) -> torch.Tensor:  # [n, sum d]: all layers side by side, one GEMM per text layer
@@ -102,6 +110,34 @@ def _gram_norm(c: torch.Tensor) -> torch.Tensor:
     c = c.float()
     g = (c @ c.T) if c.shape[1] > c.shape[0] else (c.T @ c)
     return g.double().norm()
+
+
+def unit_gram(c: torch.Tensor) -> torch.Tensor:
+    """Centred Gram Kc / ||Kc||_F (float32; the norm in float64). c: centred features."""
+    c = c.float()
+    k = c @ c.T
+    return (k / k.double().norm()).float()
+
+
+def gram_dots(a: torch.Tensor, b: torch.Tensor, chunk: int = 1 << 22) -> torch.Tensor:
+    """[La, n, n] x [Lb, n, n] -> [La, Lb] Frobenius products, float32 chunks summed in float64."""
+    a, b = a.reshape(a.shape[0], -1), b.reshape(b.shape[0], -1)
+    out = torch.zeros(a.shape[0], b.shape[0], dtype=torch.float64, device=a.device)
+    for s in range(0, a.shape[1], chunk):
+        out += (a[:, s : s + chunk] @ b[:, s : s + chunk].T).double()
+    return out
+
+
+def cka_null_max(t: Target, r: TextRep, perms: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per permutation: max over cells, and over the first text layer, of the seed-mean CKA."""
+    acc = torch.zeros(len(perms), r.L, t.grams.shape[0], dtype=torch.float64, device=t.grams.device)
+    for s in range(r.S):
+        tg = torch.stack([unit_gram(x) for x in r.xc[s]])  # [Lt, n, n]
+        for j, p in enumerate(perms):
+            acc[j] += gram_dots(tg, t.grams[:, p][:, :, p])
+        del tg
+    acc /= r.S
+    return acc.flatten(1).max(1).values, acc[:, 0].max(1).values
 
 
 def knn_items(t: Target, r: TextRep, perm: torch.Tensor | None = None) -> torch.Tensor:
@@ -150,7 +186,7 @@ def cka_null_grid(t: Target, r: TextRep) -> torch.Tensor:
 
 
 @torch.no_grad()
-def score(t: Target, r: TextRep, p_knn: int = 200, p_cka: int = 20, seed: int = 0) -> dict:
+def score(t: Target, r: TextRep, p_knn: int = 200, p_cka: int = 200, seed: int = 0) -> dict:
     """Grids, nulls of the max, and per-item overlaps of one representation x one target."""
     assert t.n == r.n
     dev = t.ranks.device
@@ -164,21 +200,17 @@ def score(t: Target, r: TextRep, p_knn: int = 200, p_cka: int = 20, seed: int = 
         g = knn_items(t, r, p).mean(-1)
         knn_max.append(g.flatten(1).max(1).values)
         knn_max0.append(g[:, 0].max(1).values)
-    cka_max, cka_max0 = [], []
-    for p in perms[:p_cka]:
-        g = cka_grid(t, r, p)
-        cka_max.append(g.max())
-        cka_max0.append(g[0].max())
+    cka_max, cka_max0 = cka_null_max(t, r, perms[:p_cka]) if p_cka else (torch.zeros(0), torch.zeros(0))
     return {
         "items": items,
         "knn": knn.cpu(),
         "cka": cka.cpu(),
         "cka_mu0": cka_null_grid(t, r),
         "knn_mu0": torch.tensor([k / (r.n - 1) for k in KS], dtype=torch.float64),
-        "knn_nullmax": torch.stack(knn_max).cpu(),  # [P, ks]
-        "knn_nullmax0": torch.stack(knn_max0).cpu(),
-        "cka_nullmax": torch.stack(cka_max).cpu(),  # [P]
-        "cka_nullmax0": torch.stack(cka_max0).cpu(),
+        "knn_nullmax": torch.stack(knn_max).cpu() if knn_max else torch.zeros(0, len(KS)),  # [P, ks]
+        "knn_nullmax0": torch.stack(knn_max0).cpu() if knn_max0 else torch.zeros(0, len(KS)),
+        "cka_nullmax": cka_max.cpu(),  # [P]
+        "cka_nullmax0": cka_max0.cpu(),
     }
 
 

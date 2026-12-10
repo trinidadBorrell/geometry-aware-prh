@@ -11,8 +11,7 @@ Stages (each skips what exists):
 - `coco`:     COCO val2017 (evaluation, exp-034's d2.parquet order), 5,000 train2017 images drawn
               with seed 0 (development), all train2017 captions (domain fit).
               -> <data>/coco_dev.parquet, coco_fit.txt
-- `captions`: caption sets (first sentence, first 3, full) with spaCy en_core_web_sm's sentence
-              recogniser. -> <data>/captions_<dataset>_<role>.parquet, one column per set
+- `captions`: caption sets (full captions; `first_sentences` keeps the truncation option). -> <data>/captions_<dataset>_<role>.parquet, one column per set
 - `vision`:   the five vision models x datasets, 7 evenly spaced blocks (exp-016's layer rule and
               file format), cache first: /workspace/activations/<model>/<dataset>/features.pt with
               meta.json. Existing WIT-10k features of exp-016 (CLS) and exp-027 (I-JEPA mean) are
@@ -51,11 +50,10 @@ VISION = {  # key -> (model, pooling)
     "cliph": ("vit_huge_patch14_clip_224.laion2b", "cls"),
 }
 SETS = {  # dataset -> {set: (source column, sentences or None = full)}
-    "wit": {"orig": ("caption", None), "g1": ("gemini_caption", 1), "g3": ("gemini_caption", 3),
-            "gfull": ("gemini_caption", None)},
+    "wit": {"orig": ("caption", None), "gfull": ("gemini_caption", None)},
     "coco": {"c1": ("caption", None)},
-    "docci": {"d1": ("caption", 1), "d3": ("caption", 3), "dfull": ("caption", None)},
-}  # fmt: skip
+    "docci": {"dfull": ("caption", None)},
+}  # full captions only; the truncation ladder (first sentence / first 3) is deferred
 
 
 def _module(name: str, path: Path):

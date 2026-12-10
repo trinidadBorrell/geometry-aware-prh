@@ -221,7 +221,9 @@ Items to which no rule applies are excluded. N is SugarCrepe's own negative.
 
 ## Changelog
 
-- **2026-12-10, before any E1 data (compute).**
-  - **CKA null of the max:** uses 20 permutations, not 200. 200 would cost about 30 GPU-hours at n = 10,240 (measured: about 10 ms per text layer per permutation on the pod GPU). Mutual kNN, the primary measure, keeps 200.
+- **2026-12-10, before any E1 data (scope, decided by the PI).**
+  - **Caption regimes:** WIT original, WIT Gemini full, COCO caption 1 and DOCCI full only. The truncation ladders (`g1`, `g3`, `d1`, `d3`) are deferred, so R3 is read on full captions only.
+  - **Extended capability panel (§2, E2):** Pythia and OLMo-2 are removed. The panel is exp-031's 15 LLMs plus Qwen2.5-0.5B, Qwen2.5-3B, Llama-3.2-1B and Gemma-2-2B.
+  - **Permutations:** both measures keep 200. The CKA permutations reindex centred Gram matrices (as `layer_calibration` did in exp-016), in float32 chunks summed in float64. This was checked at n = 10,240 to 6e-8 against float64 CKA.
   - **Robustness protocol (§5.2):** the development sets are scored against DINOv2-g only, the primary vision model.
 - **2026-12-10, E3 deferred.** Rule-built P3 failed gate G1 (116 of 568 swap_exact images; 171 on swap). E3 is paused until the other experiments are done; no image was scored.
