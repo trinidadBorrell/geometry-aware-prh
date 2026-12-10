@@ -33,6 +33,7 @@ from scipy.stats import spearmanr
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+DATA_LABEL = "WIT-1024"  # set from --label
 MEASURES = {"mutual_knn_k10": "Mutual kNN, k = 10", "cka_lin": "Linear CKA"}
 STORED_KEY = {"mutual_knn_k10": "mutual_knn", "cka_lin": "cka_lin"}  # prh_val_calibrated names
 # Capability benchmarks (bench.py): task -> (label, transform of the harness score)
@@ -179,7 +180,10 @@ def main() -> None:
     p.add_argument("--stored", type=Path, required=True, help="prh_val (cross_modal.json)")
     p.add_argument("--stored-cal", type=Path, required=True, help="prh_val_calibrated")
     p.add_argument("--seeds", default="0,1")
+    p.add_argument("--label", default="WIT-1024", help="dataset name in the summary and figures")
     a = p.parse_args()
+    global DATA_LABEL
+    DATA_LABEL = a.label
 
     prh_llms, all_lvms, n_layers = load_layers(a.stored, a.out)
     stored = load_pairs(a.stored_cal / "calibrated_pairs.jsonl", STORED_KEY)
@@ -242,7 +246,7 @@ def main() -> None:
     lines = [
         "# exp-031 summary: alignment with and without word order, and capability",
         "",
-        f"WIT-1024, {len(llms)} LLMs x {len(lvms)} ViTs. Calibrated score = raw max over layer pairs minus "
+        f"{DATA_LABEL}, {len(llms)} LLMs x {len(lvms)} ViTs. Calibrated score = raw max over layer pairs minus "
         "the mean of the null of the max (200 permutations). Per ViT across LLMs, then median "
         "(min to max) over ViTs. G = intact minus shuffled: the alignment that needs word order "
         "(read for its ranking and trend; its level is not image-relevant order information).",
@@ -323,7 +327,8 @@ def main() -> None:
     ]
     lines += ["## 3. Families (calibrated score, mean over LLMs and ViTs)", "", *table(head, rows)]
 
-    if reext.exists():
+    # the stored reference features are PRH's WIT-1024 ones; on another image set they differ
+    if reext.exists() and DATA_LABEL == "WIT-1024":
         rows = []
         common = [i for i, lm in enumerate(llms) if all((lm, v) in stored for v in lvms)]
         for m, name in MEASURES.items():
@@ -486,7 +491,7 @@ def plot_llms(out: Path, llms, fams, ex) -> None:
         ax.grid(alpha=0.25, lw=0.5, axis="y")
     axes[0].legend(fontsize=7.5, frameon=False)
     fig.suptitle(
-        "WIT-1024: mean over ViTs, bar min..max over ViTs; LLMs grouped by family", fontsize=9
+        f"{DATA_LABEL}: mean over ViTs, bar min..max over ViTs; LLMs grouped by family", fontsize=9
     )
     for ext in ("png", "pdf"):
         fig.savefig(out / f"fig_llms.{ext}", dpi=200)
@@ -529,7 +534,7 @@ def plot(out: Path, llms, fams, ex, bench) -> None:
         for f in dict.fromkeys(fams)
     ]
     axes[1, 0].legend(handles=handles, fontsize=7, frameon=False, loc="upper left", ncol=2)
-    fig.suptitle("WIT-1024: mean over ViTs, band min..max over ViTs", fontsize=9)
+    fig.suptitle(f"{DATA_LABEL}: mean over ViTs, band min..max over ViTs", fontsize=9)
     for ext in ("png", "pdf"):
         fig.savefig(out / f"fig_trend.{ext}", dpi=200)
     plt.close(fig)

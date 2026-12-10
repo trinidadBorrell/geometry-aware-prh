@@ -166,6 +166,14 @@ def stage_vit(args) -> None:
         torch.cuda.empty_cache()
 
 
+def load_lm(X20, RB, repo: str, dev: str):
+    """exp-020's loader; Gemma-2 switched to eager attention (SDPA drops its soft-capping)."""
+    model, dec, head, tok = X20.load(repo, None, "causal", dev, RB.cache_dir_for(repo))
+    if model.config.model_type == "gemma2":
+        model.set_attn_implementation("eager")
+    return model, dec, head, tok
+
+
 # ---------------------------------------------------------------- representations
 
 
@@ -370,7 +378,7 @@ def stage_score(args) -> None:
         todo = [s for s in sets if (s, repo) not in done]
         if not todo:
             continue
-        model, dec, _, tok = X20.load(repo, None, "causal", dev, RB.cache_dir_for(repo))
+        model, dec, _, tok = load_lm(X20, RB, repo, dev)
         for set_name in todo:
             items = sets[set_name]
             vit_layers, targets = {}, []
@@ -407,7 +415,7 @@ def stage_feats(args) -> None:
     args.feats.mkdir(parents=True, exist_ok=True)
     for repo in args.repos:
         key = repo.replace("/", "__")
-        model, dec, _, tok = X20.load(repo, None, "causal", "cuda", RB.cache_dir_for(repo))
+        model, dec, _, tok = load_lm(X20, RB, repo, "cuda")
         for set_name, items in sets.items():
             path = args.feats / f"{key}__{set_name}.pt"
             if path.exists():

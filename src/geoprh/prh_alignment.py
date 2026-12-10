@@ -233,10 +233,12 @@ def _git_sha() -> str:
         return "unknown"
 
 
-def available(modelset: str, root: Path) -> tuple[list[str], list[str], dict]:
+def available(
+    modelset: str, root: Path, dataset: str = "minhuh/prh", subset: str = "wit_1024"
+) -> tuple[list[str], list[str], dict]:
     """Models of the modelset that are fully cached, plus their per-model extras."""
     llms, lvms, info = [], [], {}
-    for model, variant in ac.models(modelset):
+    for model, variant in ac.models(modelset, dataset, subset):
         layers = ac.cached_layers(root, model, variant)
         if not layers:
             print(f"[skip] {model}: not in cache")

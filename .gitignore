@@ -295,5 +295,6 @@ CLAUDE.md
 *.npy
 !Aristotelian/tests/**/*.npy
 
-# Paper drafts (local only)
+# Paper drafts and final report (local only)
 paper/
+final_report/

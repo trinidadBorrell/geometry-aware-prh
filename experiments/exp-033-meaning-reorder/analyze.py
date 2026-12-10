@@ -20,6 +20,9 @@ RUNGS = {
     "glove": "GloVe (TF-IDF-weighted)",
     "openlm-research/open_llama_7b": "OpenLLaMA-7B",
     "bigscience/bloomz-7b1": "BLOOMZ-7b1",
+    "NousResearch/Meta-Llama-3.1-8B": "Llama-3.1-8B",
+    "Qwen/Qwen2.5-7B": "Qwen2.5-7B",
+    "unsloth/gemma-2-9b": "Gemma-2-9B",
 }
 SETS = ("swap_exact", "swap", "replace_rel", "replace_att", "replace_obj")
 MEAS = {"k10": "mutual 10-NN", "k100": "mutual 100-NN", "cka": "linear CKA"}

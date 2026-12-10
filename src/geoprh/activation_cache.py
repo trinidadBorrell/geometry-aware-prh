@@ -195,13 +195,17 @@ def upstream_filename(model: str, variant: Variant, layout: str) -> str:
     raise ValueError(f"unknown layout {layout!r}")
 
 
-def models(modelset: str) -> list[tuple[str, Variant]]:
-    """(model, variant) for every model in an upstream PRH modelset (text: avg, vision: cls)."""
+def models(
+    modelset: str, dataset: str = "minhuh/prh", subset: str = "wit_1024"
+) -> list[tuple[str, Variant]]:
+    """(model, variant) for every model in an upstream PRH modelset (text: avg, vision: cls).
+    `dataset`/`subset` select the image-caption set (default: PRH's WIT-1024)."""
     from aristotelian.prh.prh_models import get_models
 
     llms, lvms = get_models(modelset)
-    return [(m, Variant(pool="avg", caption_idx=0, modality="language")) for m in llms] + [
-        (m, Variant(pool="cls", caption_idx=None, modality="vision")) for m in lvms
+    d = {"dataset": dataset, "subset": subset}
+    return [(m, Variant(pool="avg", caption_idx=0, modality="language", **d)) for m in llms] + [
+        (m, Variant(pool="cls", caption_idx=None, modality="vision", **d)) for m in lvms
     ]
 
 

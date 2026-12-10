@@ -188,7 +188,7 @@ def extract(model: str, transform: str, scratch: Path, batch_size: int, out: Pat
 
 def push(model: str, transform: str, scratch: Path, text_root: Path) -> int:
     _, seed = parse_transform(transform)
-    variant = ac.Variant(pool="avg", caption_idx=0, transform=transform)
+    variant = ac.Variant(pool="avg", caption_idx=0, transform=transform, dataset=DATASET, subset=SUBSET)
     n = ac.push_model(
         text_root,
         model,
@@ -338,6 +338,7 @@ def _record(out: Path, rec: dict) -> None:
 
 
 def main() -> None:
+    global TEXTS_FILE, DATASET, SUBSET
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument(
         "command",
@@ -353,10 +354,12 @@ def main() -> None:
     p.add_argument("--stored-cal", type=Path, default=None)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    p.add_argument("--dataset", default=DATASET, help="cache key of the image-caption set")
+    p.add_argument("--subset", default=SUBSET, help="e.g. coco_val2017_1024 (exp-034)")
     a = p.parse_args()
     root = a.root or ac.default_root()
-    global TEXTS_FILE
     TEXTS_FILE = a.texts
+    DATASET, SUBSET = a.dataset, a.subset
 
     if a.command == "texts":
         if a.texts is None:

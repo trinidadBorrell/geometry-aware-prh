@@ -108,6 +108,20 @@ CKA gives the same pattern: LLM P1 - N +.013 to +.016*, P1 - P2 +.029 to +.045*,
 
 **Layer selection does not matter here (2026-11-29).** Picking each condition's own best (text layer, ViT layer) cell, PRH's convention, instead of the shared cell gives the same cell for P1, P2 and N in almost every case. Contrasts move by at most 0.003, on every set. Only S sometimes peaks elsewhere (e.g. BLOOMZ layer 4 on replace_obj, DINOv2). exp-032 B found the same (at most 0.008).
 
+### Audit of the surprising P2 < N result (2026-11-29, local, saved features)
+
+1. **The computation is correct.**
+   - Every condition's own captions are tokenized, pooled (mean over all tokens, BOS included; PRH clamp computed per condition) and scored against the same image features.
+   - A plain argsort mutual-10-NN recomputation from the saved features reproduces the pipeline to 3 decimals for both LLMs, both ViTs and all four conditions.
+   - So does TF-IDF refitted separately per condition, without the shared vocabulary.
+2. **Same direction for TF-IDF and LLMs.** P1 > P2 in every set for TF-IDF and for the LLMs, but the LLM drop is 3-5x larger (swap_exact k = 10: TF-IDF +.009/+.011, LLMs +.036 to +.045). Under N, TF-IDF is 0 on swap_exact by construction. On replace_obj both drop by about .09.
+3. **Length is not the cause.** P2 captions are longer (13.6 vs 11.8 words), but LLM caption neighbourhoods are barely organised by length: the share of 10-NN within ±1 word is .37 vs .34 random for P1, and .30 vs .27 for P2.
+4. **Mistral boilerplate is most of the cause.**
+   - **Frequency:** "positioned" appears in 31% of P2 captions and 0% of P1; "is" in 64% vs 16%. P2 captions with a style word (positioned / situated / adjacent / located; 37% of swap_exact) have 65-69% of their LLM 10-NN also containing one.
+   - **Size of the loss:** those captions lose much more alignment (OpenLLaMA +.057 vs +.032 without).
+   - **Without them:** on the 358 swap_exact images whose P2 has no style word, P1 - P2 halves to +.022/+.027 (k = 10, DINOv2), close to P1 - N (+.015/+.016). TF-IDF there: P1 - P2 +.006, P1 - N .000.
+   - **So** "the paraphrase aligns less than the negative" mostly reflects a shared generator style that clusters P2 captions in LLM space, not a property of meaning-preserving rewrites.
+
 ### Per-item test: a meaning penalty beyond displacement (`peritem.py`)
 
 **Why.** The aggregate result could not separate a meaning effect from a form effect, because N moves the LLMs' caption neighbourhoods less than P2 does. Mutual kNN is a mean over images of m_i, the share of image i's 10-NN that its caption shares. So each image has:

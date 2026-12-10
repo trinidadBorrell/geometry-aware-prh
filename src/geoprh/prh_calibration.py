@@ -151,9 +151,10 @@ def _calibrate(spec: Spec, vis: dict, lang: dict, *, permutations: int, alpha: f
 def _llm_meta(model: str, root: Path, text_root: Path, text_variant: ac.Variant) -> dict | None:
     """Model info (params, layers) for an LLM outside the modelset: intact cache entry first,
     then the same-hardware intact re-extraction, then the scored variant."""
+    d = {"dataset": text_variant.dataset, "subset": text_variant.subset}
     candidates = [
-        (root, ac.Variant(pool="avg", caption_idx=0)),
-        (text_root, ac.Variant(pool="avg", caption_idx=0, transform="reext")),
+        (root, ac.Variant(pool="avg", caption_idx=0, **d)),
+        (text_root, ac.Variant(pool="avg", caption_idx=0, transform="reext", **d)),
         (text_root, text_variant),
     ]
     for r, v in candidates:
@@ -183,6 +184,8 @@ def run(
     text_transform: str | None = None,
     text_root: Path | None = None,
     llm_names: list[str] | None = None,
+    dataset: str = "minhuh/prh",
+    subset: str = "wit_1024",
 ) -> None:
     """Calibrate every cached LLM x ViT pair.
 
@@ -190,12 +193,13 @@ def run(
     `..._tf-<transform>`) read from `text_root` (default: `root`). Model info (params, layers)
     comes from the intact cache entry.
     """
-    llms, lvms, info = available(modelset, root)
+    llms, lvms, info = available(modelset, root, dataset, subset)
     if models == "reduced":
         llms = [m for m in llms if m in REDUCED_LLMS]
         lvms = [m for m in lvms if m in REDUCED_LVMS]
     text_root = text_root or root
-    text_variant = ac.Variant(pool="avg", caption_idx=0, transform=text_transform)
+    d = {"dataset": dataset, "subset": subset}
+    text_variant = ac.Variant(pool="avg", caption_idx=0, transform=text_transform, **d)
     if llm_names:
         extra = [m for m in llm_names if m not in llms]
         llms = [m for m in llms if m in llm_names]
@@ -219,7 +223,7 @@ def run(
             rec = json.loads(line)
             done.setdefault((rec["llm"], rec["lvm"]), {}).update(rec["results"])
 
-    vis_variant = ac.Variant(pool="cls", caption_idx=None, modality="vision")
+    vis_variant = ac.Variant(pool="cls", caption_idx=None, modality="vision", **d)
     wanted = [s.key for s in specs]
     total = len(llms) * len(lvms)
     print(f"{len(llms)} LLMs x {len(lvms)} ViTs = {total} pairs, metrics: {', '.join(wanted)}")
@@ -371,6 +375,8 @@ def main() -> None:
         "--text-root", type=Path, default=None, help="cache root for the text features"
     )
     parser.add_argument("--llms", default="", help="comma-separated subset of LLMs")
+    parser.add_argument("--dataset", default="minhuh/prh", help="image-caption set (cache key)")
+    parser.add_argument("--subset", default="wit_1024")
     args = parser.parse_args()
     specs = parse_specs(args.metrics, args.k)
     print(f"device: {args.device}, permutations: {args.permutations}")
@@ -388,6 +394,8 @@ def main() -> None:
         text_transform=args.text_transform,
         text_root=args.text_root,
         llm_names=[m for m in args.llms.split(",") if m] or None,
+        dataset=args.dataset,
+        subset=args.subset,
     )
 
 

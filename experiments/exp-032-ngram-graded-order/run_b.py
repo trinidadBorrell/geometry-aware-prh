@@ -73,11 +73,17 @@ def parse_only(spec: str | None) -> dict[str, list[str]] | None:
     return {c: conds.split(",") for c, conds in (part.split(":") for part in spec.split(";"))}
 
 
+# exp-026's other deletions (no word order change), for caption sets named in --extra-for (exp-034)
+EXTRA = ["nonouns", "nouns", "ctrl_nofunc", "ctrl_nonouns", "ctrl_nouns"]
+EXTRA_FOR: set[str] = set()
+
+
 def conditions(caption: str) -> list[str]:
     shuf = [f"wshuf{s}" for s in SEEDS]
     if caption == "gemrel":
         return ["intact", *shuf]
-    return ["intact", "nofunc", *shuf, *[f"nofunc_wshuf{s}" for s in SEEDS]]
+    extra = EXTRA if caption in EXTRA_FOR else []
+    return ["intact", "nofunc", *extra, *shuf, *[f"nofunc_wshuf{s}" for s in SEEDS]]
 
 
 def base_and_seed(cond: str) -> tuple[str, int | None]:
@@ -104,9 +110,10 @@ def stage_prep(args) -> None:
 
     MK = _module("exp026_masks", ROOT / "exp-026-word-masking" / "masks.py")
     REL = _module("exp033_relational", ROOT / "exp-033-meaning-reorder" / "relational.py")
-    df = pd.read_parquet(args.exp016 / "d2.parquet", columns=["caption", "gemini_caption"])
+    sets = dict(x.split(":") for x in args.caption_sets.split(","))  # name -> column
+    df = pd.read_parquet(args.data or args.exp016 / "d2.parquet", columns=list(sets.values()))
     df = df.iloc[: args.limit or len(df)]
-    raw = {"orig": df["caption"].tolist(), "gemini": df["gemini_caption"].tolist()}
+    raw = {name: df[col].tolist() for name, col in sets.items()}
     texts, rows, stats = {}, {}, {}
 
     tagger = spacy.load("en_core_web_sm", disable=["parser", "ner", "lemmatizer"])
@@ -118,7 +125,7 @@ def stage_prep(args) -> None:
             for d in tagger.pipe(xs, batch_size=16, n_process=args.processes)
         ]
         built = MK.build(docs, xs)
-        texts[c] = {"intact": built["intact"], "nofunc": built["nofunc"]}
+        texts[c] = {k: built[k] for k in ("intact", "nofunc", *(EXTRA if c in EXTRA_FOR else []))}
         rows[c] = list(range(len(xs)))
         log(f"tagged {c}: {time.time() - t0:.0f}s")
 
@@ -126,13 +133,14 @@ def stage_prep(args) -> None:
     parser.max_length = tagger.max_length
     t0 = time.time()
     found = []
-    for i, d in enumerate(parser.pipe(raw["gemini"], batch_size=16, n_process=args.processes)):
+    for i, d in enumerate(parser.pipe(raw.get("gemini", []), batch_size=16, n_process=args.processes)):
         r = REL.first_relational(d)
         if r is not None:
             found.append({"row": i, **r})
-    log(f"relational sentences: {len(found)} of {len(raw['gemini'])} ({time.time() - t0:.0f}s)")
-    texts["gemrel"] = {"intact": [f["sentence"] for f in found]}
-    rows["gemrel"] = [f["row"] for f in found]
+    if "gemini" in raw:
+        log(f"relational sentences: {len(found)} of {len(raw['gemini'])} ({time.time() - t0:.0f}s)")
+        texts["gemrel"] = {"intact": [f["sentence"] for f in found]}
+        rows["gemrel"] = [f["row"] for f in found]
     (args.out / "gemrel.jsonl").write_text(
         "".join(json.dumps(f, ensure_ascii=False) + "\n" for f in found), encoding="utf-8"
     )
@@ -171,12 +179,14 @@ def stage_prep(args) -> None:
 # ---------------------------------------------------------------- score (GPU)
 
 
-def cache_dir_for(repo: str) -> str:
+def cache_dir_for(repo: str) -> str | None:
+    """A read-only volume cache holding the model, else container disk; off a pod (no
+    /workspace), None: the default Hugging Face cache."""
     name = "models--" + repo.replace("/", "--")
     for c in CACHES:
         if (Path(c) / name / "snapshots").exists():
             return c
-    return SCRATCH_HF
+    return SCRATCH_HF if Path("/workspace").exists() else None
 
 
 def stored_rows(path: Path) -> dict:
@@ -349,6 +359,10 @@ def main() -> None:
     p.add_argument("--scratch", type=Path, default=Path("/root/exp032b"))
     p.add_argument("--repos", type=lambda s: s.split(","), default=LMS)
     p.add_argument("--captions", type=lambda s: s.split(","), default=list(CAPTIONS))
+    p.add_argument("--data", type=Path, default=None, help="captions parquet (default: exp016/d2.parquet)")
+    p.add_argument("--caption-sets", default="orig:caption,gemini:gemini_caption",
+                   help="name:column pairs read from the parquet")  # fmt: skip
+    p.add_argument("--extra-for", default="", help="caption sets that also get exp-026's other deletions")
     p.add_argument("--tokens", type=int, default=3000)
     p.add_argument("--processes", type=int, default=6)
     p.add_argument("--tol", type=float, default=0.003)
@@ -356,6 +370,7 @@ def main() -> None:
     p.add_argument("--only", default=None, help="caption:cond,cond;caption:cond (default: all)")
     p.add_argument("--limit", type=int, default=None)
     args = p.parse_args()
+    EXTRA_FOR.update(x for x in args.extra_for.split(",") if x)
     if args.exp018 is None:
         args.exp018 = args.exp016
     args.out.mkdir(parents=True, exist_ok=True)
