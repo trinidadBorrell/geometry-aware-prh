@@ -3,7 +3,10 @@
 Reads, under `--res` (the run folder of `infra/runpod/run_exp037.sh`):
   - `<ds>/{reext,shufw0,shufw1,shufw2}/calibrated_pairs.jsonl` for ds in wit, coco: intact (I) and
     word-shuffled (S, mean of the three seeds) captions, every panel LLM x PRH's 17 vision models;
-  - `--bench`: lm-evaluation-harness scores (exp-031 `bench.py`), one JSON per LLM.
+  - `--bench`: lm-evaluation-harness scores (exp-031 `bench.py`), one JSON per LLM;
+  - `--lexical` (optional): `<ds>/pairs.jsonl` of exp-036 `run_fixed.py e2`, the text baselines
+    fixed outside the evaluation captions (changelog 2026-12-11) against the same vision models.
+    They are reference levels: they do not depend on the LLM and change no slope.
 
 Scores are calibrated scores (raw max over layer pairs minus the mean of the null of the max).
 Per LLM l, G_l = mean over vision models of (I - S), the order increment.
@@ -250,6 +253,26 @@ def analyse_dataset(res: Path, ds: str, bench, rng) -> dict:
     return out
 
 
+def analyse_lexical(path: Path, res: Path, ds: str, d: dict) -> dict:
+    """Per rung: level per vision model, and how often the LLMs' captions (intact I, shuffled S)
+    score above it, over LLM x ViT pairs and over LLMs (means over ViTs)."""
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    rungs = list(dict.fromkeys(r["rung"] for r in rows))
+    get = {(r["rung"], r["lvm"]): r["results"] for r in rows}
+    conds = {c: load_cond(res / ds / c / "calibrated_pairs.jsonl") for c in ("reext", *SEEDS)}
+    out = {}
+    for m in MEASURES:
+        I = cube(conds["reext"], d["llms"], d["lvms"], m)
+        S = np.mean([cube(conds[s], d["llms"], d["lvms"], m) for s in SEEDS], axis=0)
+        out[m] = {}
+        for rung in rungs:
+            v = np.array([get[rung, lv][m]["raw_score"] - get[rung, lv][m]["mu0"] for lv in d["lvms"]])
+            out[m][rung] = {"mean": v.mean(), "min": v.min(), "max": v.max(),
+                            **{f"{nm}_llms_above": int((x.mean(1) > v.mean()).sum()) for nm, x in (("I", I), ("S", S))},
+                            **{f"{nm}_pairs_above": float((x > v).mean()) for nm, x in (("I", I), ("S", S))}}  # fmt: skip
+    return out
+
+
 def fmt_ci(x, c, nd=3) -> str:
     return f"{x:+.{nd}f} [{c[0]:+.{nd}f}, {c[1]:+.{nd}f}]"
 
@@ -299,6 +322,20 @@ def write_summary(out: Path, R: dict, bench) -> None:
             L.append(f"| {DATASETS[ds]} | {fmt_ci(x['cap:cond'], x['ci'])} | {x['p']:.4f} | {x['cap']:+.3f} | "
                      f"{x['converged']} | {'; '.join(x['warnings']) or '–'} |")  # fmt: skip
         L.append("")
+    if all("lexical" in R[ds] for ds in R):
+        L += ["## Text baselines fixed outside the captions, as reference levels", "",
+              "Mean over the 17 vision models [min, max]; then how many of the LLMs (mean over vision models) and "
+              "what share of LLM x vision pairs score above the baseline, for intact and shuffled captions.", ""]  # fmt: skip
+        for m, mname in MEASURES.items():
+            for ds in R:
+                M, n = R[ds]["measures"][m], len(R[ds]["llms"])
+                L += [f"**{DATASETS[ds]}, {mname}** (LLMs: intact {min(M['I']):.3f}–{max(M['I']):.3f}, "
+                      f"shuffled {min(M['S']):.3f}–{max(M['S']):.3f})", "",
+                      "| baseline | level | intact above | shuffled above |", "|---|---|---|---|"]  # fmt: skip
+                for rung, e in R[ds]["lexical"][m].items():
+                    L.append(f"| {rung} | {e['mean']:.3f} [{e['min']:.3f}, {e['max']:.3f}] | {e['I_llms_above']}/{n}, {e['I_pairs_above']:.0%} | "
+                             f"{e['S_llms_above']}/{n}, {e['S_pairs_above']:.0%} |")  # fmt: skip
+                L.append("")
     L += ["## Per LLM (mean over vision models)", ""]
     for ds in R:
         d = R[ds]
@@ -331,11 +368,19 @@ def fig(out: Path, R: dict, bench) -> None:
                 lo, hi = M[f"{nm}_vit_min"][i], M[f"{nm}_vit_max"][i]
                 ax.errorbar(cap_all[lm], y, yerr=[[y - lo], [hi - y]], fmt=MARKERS[d["families"][i]],
                             color=COLORS[nm], ms=4, lw=0.7)  # fmt: skip
+            for rung, ls in (("counts", ":"), ("tfidf_wt", "--"), ("glove_wt", "-.")):
+                if nm != "G" and "lexical" in d:
+                    e = d["lexical"][PRIMARY_MEASURE][rung]
+                    ax.axhspan(e["min"], e["max"], color="0.5", alpha=0.06, lw=0)
+                    ax.axhline(e["mean"], color="0.35", ls=ls, lw=1)
             ax.set_title(f"{DATASETS[ds]}: {'intact' if nm == 'I' else 'shuffled' if nm == 'S' else 'G = intact − shuffled'}", fontsize=9)
             ax.set_xlabel(BENCHMARKS["hellaswag"][0], fontsize=8)
             ax.grid(alpha=0.25, lw=0.5)
         axes[r, 0].set_ylabel("calibrated mutual kNN, k = 10")
     handles = [plt.Line2D([], [], color="0.3", marker=MARKERS[f], ls="", label=f) for f, _ in FAMILIES]
+    if all("lexical" in R[ds] for ds in R):
+        handles += [plt.Line2D([], [], color="0.35", ls=ls, label=lab) for ls, lab in
+                    ((":", "word counts"), ("--", "TF-IDF (WikiText)"), ("-.", "GloVe"))]  # fmt: skip
     axes[0, 0].legend(handles=handles, fontsize=7, frameon=False, ncol=2)
     fig_.suptitle("Per LLM: mean over vision models; bars = min..max over vision models", fontsize=8)
     for ext in ("png", "pdf"):
@@ -347,11 +392,15 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--res", type=Path, required=True)
     p.add_argument("--bench", type=Path, required=True)
+    p.add_argument("--lexical", type=Path)
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
     rng = np.random.default_rng(SEED)
     bench = load_bench(a.bench)
     R = {ds: analyse_dataset(a.res, ds, bench, rng) for ds in DATASETS if (a.res / ds).exists()}
+    if a.lexical:
+        for ds in R:
+            R[ds]["lexical"] = analyse_lexical(a.lexical / ds / "pairs.jsonl", a.res, ds, R[ds])
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "results.json").write_text(json.dumps({"datasets": R, "bench": bench}, indent=1))
     write_summary(a.out, R, bench)

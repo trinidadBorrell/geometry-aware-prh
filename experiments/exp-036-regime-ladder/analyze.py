@@ -24,9 +24,12 @@ Uncertainty (§7):
   - across LLMs: bootstrap over the 10 LLMs (2,000), each LLM's value averaged over the four
     vision-only models.
 
-Readouts (§9): R1, R1-DOCCI (against `glove`, changelog 2026-12-11), R2, R3 (full captions only,
-changelog 2026-12-10), R4 (depth consistency rule). The §5.2 robustness protocol is not read
-here (its development-set stage has not been run).
+Text baselines (changelog 2026-12-11): no rung sees the evaluation captions' word distribution;
+counts, tfidf_wt (WikiText IDF), glove_wt / wiki300_wt / web300_wt. Readouts (§9): R1, R1-DOCCI
+(against `glove_wt`), R2, R3 (full captions only, changelog 2026-12-10), R4 (depth consistency
+rule). Robustness: §5.2's fixed readout (LLM relative depth 0.75, last stored vision layer) of
+every headline contrast; its development-set stage has not been run. LLMs from one family are not
+independent, so every across-LLM contrast also lists its five family means.
 
 Writes `summary.md`, `results.json`, `fig_ladder.{png,pdf}`, `fig_depth.{png,pdf}` to `--out`.
 
@@ -54,8 +57,17 @@ LLMS = ["bigscience/bloomz-1b7", "bigscience/bloomz-7b1", "openlm-research/open_
 VISION = ["dinov2g", "maeh", "ijepah", "augregl"]  # vision-only; CLIP is a reference, never pooled
 TARGETS = VISION + ["cliph"]
 VNAME = {"dinov2g": "DINOv2-g", "maeh": "MAE-H", "ijepah": "I-JEPA-H", "augregl": "AugReg-L", "cliph": "CLIP-H"}
-LEX = ["tfidf", "bow", "glove", "wiki300"]
-LEX_APPENDIX = ["tfidf_raw", "tfidf_stop", "ngram12"]
+LEX = ["counts", "tfidf_wt", "glove_wt", "wiki300_wt", "web300_wt"]
+LEX_APPENDIX = ["bow", "tfidf_wt_raw", "glove_mean"]
+LEXNAME = {"counts": "word counts", "tfidf_wt": "TF-IDF (WikiText)", "glove_wt": "GloVe",
+           "wiki300_wt": "Wikipedia vectors", "web300_wt": "C4 vectors", "bow": "binary",
+           "tfidf_wt_raw": "raw-TF TF-IDF", "glove_mean": "GloVe, unweighted"}  # fmt: skip
+FAMILY = {"bloomz": "BLOOMZ", "open_llama": "OpenLLaMA", "Llama-3": "Llama-3", "Qwen": "Qwen2.5", "gemma": "Gemma-2"}
+CONTRASTS = [  # (name, a, b): LLM-dependent contrasts; "emb"/"shuf"/"intact" are LLM rungs
+    ("intact-tfidf_wt", "intact", "tfidf_wt"), ("intact-glove_wt", "intact", "glove_wt"),
+    ("emb-glove_wt", "emb", "glove_wt"), ("shuf-emb", "shuf", "emb"),
+    ("shuf-glove_wt", "shuf", "glove_wt"), ("shuf-tfidf_wt", "shuf", "tfidf_wt"), ("intact-shuf", "intact", "shuf")]  # fmt: skip
+STEPS = [("tfidf_wt", "counts"), ("glove_wt", "tfidf_wt"), ("wiki300_wt", "tfidf_wt"), ("web300_wt", "tfidf_wt")]
 KS = (10, 100)
 B = 2000
 EQ = 0.02  # R1-DOCCI equivalence margin
@@ -63,6 +75,16 @@ EQ = 0.02  # R1-DOCCI equivalence margin
 
 def short(repo: str) -> str:
     return repo.split("/")[-1]
+
+
+def family(llm: str) -> str:
+    return next(v for k, v in FAMILY.items() if k in short(llm))
+
+
+def spec(rung: str, llm: str) -> tuple:
+    """Rung name -> (stored rung, which) as `items` and `contrast_knn` take it."""
+    return {"intact": (f"{llm}/intact", "max"), "shuf": (f"{llm}/shuf", "max"),
+            "emb": (f"{llm}/intact", "emb")}.get(rung, (rung, "max"))  # fmt: skip
 
 
 # ---------------------------------------------------------------- loading
@@ -100,6 +122,15 @@ def cal(row: dict, measure: str, l0: bool = False) -> float:
     if l0:
         g = g[:1]
     return float(g.max() - np.mean(null))
+
+
+def fixed(row: dict, measure: str, l0: bool = False) -> float:
+    """§5.2 fixed readout, no selection: LLM relative depth 0.75 (layer 0 if l0; lexical rungs have
+    one layer) x the last stored vision layer, minus the analytic null mean of that cell."""
+    key = None if measure == "cka" else measure[3:]
+    g = row["cka"] if key is None else row["knn"][key]
+    i = 0 if l0 else round(0.75 * (len(g) - 1))
+    return g[i][-1] - (row["cka_mu0"][i][-1] if key is None else row["knn_mu0"][key])
 
 
 def items(d: Data, ds, cset, rung, t, k: int, which: str = "max") -> np.ndarray:
@@ -210,14 +241,6 @@ def contrast_cka(d: Data, ds, cset, t, a: tuple, b: tuple) -> dict:
     return {"est": est, "lo": est - 1.96 * se, "hi": est + 1.96 * se}
 
 
-def r3_peak(d: Data, bs: Boot, ds, cset, llm, t) -> dict:
-    """intact - shuf as a difference of calibrated peaks (each condition at its own max cell)."""
-    I, S = (f"{llm}/intact", "max"), (f"{llm}/shuf", "max")
-    out = {f"knn{k}": contrast_knn(d, bs, ds, cset, t, I, S, k) for k in KS}
-    out["cka"] = contrast_cka(d, ds, cset, t, I, S)
-    return out
-
-
 def r3_pair(d: Data, bs: Boot, ds, cset, llm, t) -> dict:
     """Frozen-protocol sensitivity: intact - shuf at the common contrast cell c* (§5.1)."""
     out = {}
@@ -235,34 +258,36 @@ def r3_pair(d: Data, bs: Boot, ds, cset, llm, t) -> dict:
 
 
 def readouts(d: Data, bs: Boot) -> dict:
-    R = {"R1": {}, "R1_DOCCI": {}, "R2": {}, "R3": {}, "R3_cstar": {}, "R4": {}, "across_llms": {}}
+    R = {"pairs": {}, "steps": {}, "R3_cstar": {}, "R4": {}, "across_llms": {}}
     for ds, cset, _ in REGIMES:
         reg = f"{ds}/{cset}"
         for t in TARGETS:
+            for a, b in STEPS:  # one lexical rung over another: no LLM
+                R["steps"][f"{reg}/{t}/{a}-{b}"] = {
+                    "knn10": contrast_knn(d, bs, ds, cset, t, (a, "max"), (b, "max")),
+                    "cka": contrast_cka(d, ds, cset, t, (a, "max"), (b, "max"))}  # fmt: skip
             for llm in LLMS:
-                I, S, E = (f"{llm}/intact", "max"), (f"{llm}/shuf", "max"), (f"{llm}/intact", "emb")
-                key = f"{reg}/{t}/{short(llm)}"
-                R["R1"][key] = {f"intact-{r}": {"knn10": contrast_knn(d, bs, ds, cset, t, I, (r, "max")),
-                                                "cka": contrast_cka(d, ds, cset, t, I, (r, "max"))}
-                                for r in ("glove", "wiki300", "tfidf")}  # fmt: skip
-                R["R2"][key] = {"shuf-emb": {"knn10": contrast_knn(d, bs, ds, cset, t, S, E),
-                                             "cka": contrast_cka(d, ds, cset, t, S, E)},
-                                "shuf-glove": {"knn10": contrast_knn(d, bs, ds, cset, t, S, ("glove", "max")),
-                                               "cka": contrast_cka(d, ds, cset, t, S, ("glove", "max"))}}  # fmt: skip
-                R["R3"][key] = r3_peak(d, bs, ds, cset, llm, t)
+                key, e = f"{reg}/{t}/{short(llm)}", {}
+                for name, a, b in CONTRASTS:
+                    sa, sb = spec(a, llm), spec(b, llm)
+                    fx = [[fixed(d.row(ds, cset, r, t), m, w == "emb") for r, w in (sa, sb)] for m in ("knn10", "cka")]
+                    e[name] = {"knn10": contrast_knn(d, bs, ds, cset, t, sa, sb),
+                               "knn100": contrast_knn(d, bs, ds, cset, t, sa, sb, 100),
+                               "cka": contrast_cka(d, ds, cset, t, sa, sb),
+                               "knn10_fixed": {"est": fx[0][0] - fx[0][1]}, "cka_fixed": {"est": fx[1][0] - fx[1][1]}}  # fmt: skip
+                R["pairs"][key] = e
                 R["R3_cstar"][key] = r3_pair(d, bs, ds, cset, llm, t)
-        # across LLMs: per LLM mean over the vision-only models, bootstrap over LLMs
+        # across LLMs: per LLM mean over the vision-only models; bootstrap over LLMs, family means
         acc = {}
-        for name, get in [("intact-glove", lambda k: R["R1"][k]["intact-glove"]["knn10"]["est"]),
-                          ("intact-wiki300", lambda k: R["R1"][k]["intact-wiki300"]["knn10"]["est"]),
-                          ("intact-tfidf", lambda k: R["R1"][k]["intact-tfidf"]["knn10"]["est"]),
-                          ("shuf-emb", lambda k: R["R2"][k]["shuf-emb"]["knn10"]["est"]),
-                          ("shuf-glove", lambda k: R["R2"][k]["shuf-glove"]["knn10"]["est"]),
-                          ("intact-shuf", lambda k: R["R3"][k]["knn10"]["est"]),
-                          ("intact-shuf (CKA)", lambda k: R["R3"][k]["cka"]["est"]),
-                          ("intact-shuf at c*", lambda k: R["R3_cstar"][k]["knn10"]["est"])]:  # fmt: skip
-            x = np.array([np.mean([get(f"{reg}/{t}/{short(l)}") for t in VISION]) for l in LLMS])
-            acc[name] = dict(zip(("mean", "lo", "hi"), llm_boot(x)))
+        for name, *_ in CONTRASTS:
+            acc[name] = {}
+            for m in ("knn10", "knn100", "cka", "knn10_fixed", "cka_fixed"):
+                x = np.array([np.mean([R["pairs"][f"{reg}/{t}/{short(l)}"][name][m]["est"] for t in VISION]) for l in LLMS])
+                fam = {f: float(np.mean([v for v, l in zip(x, LLMS) if family(l) == f])) for f in FAMILY.values()}
+                acc[name][m] = {**dict(zip(("mean", "lo", "hi"), llm_boot(x))), "min": float(x.min()),
+                                "max": float(x.max()), "n_pos": int((x > 0).sum()), "family": fam,
+                                "by_vision": {t: float(np.mean([R["pairs"][f"{reg}/{t}/{short(l)}"][name][m]["est"]
+                                                                for l in LLMS])) for t in TARGETS}}  # fmt: skip
         R["across_llms"][reg] = acc
         R["R4"][reg] = depth(d, bs, ds, cset)
     R["R1_DOCCI"] = r1_docci(d, bs, R)
@@ -270,15 +295,15 @@ def readouts(d: Data, bs: Boot) -> dict:
 
 
 def r1_docci(d: Data, bs: Boot, R: dict) -> dict:
-    """(intact - glove) at k = 10 on DOCCI full: CI inside +-0.02 for >= 8/10 LLMs on DINOv2-g and,
+    """(intact - glove_wt) at k = 10 on DOCCI full: CI inside +-0.02 for >= 8/10 LLMs on DINOv2-g and,
     for the median LLM (median over LLMs, resampled jointly over images), >= 3/4 vision-only models."""
     ds, cset = "docci", "dfull"
-    per_llm = {short(l): R["R1"][f"{ds}/{cset}/dinov2g/{short(l)}"]["intact-glove"]["knn10"] for l in LLMS}
+    per_llm = {short(l): R["pairs"][f"{ds}/{cset}/dinov2g/{short(l)}"]["intact-glove_wt"]["knn10"] for l in LLMS}
     n_llm = sum(EQ * -1 < v["lo"] and v["hi"] < EQ for v in per_llm.values())
     per_v = {}
     for t in VISION:
-        pts = np.array([R["R1"][f"{ds}/{cset}/{t}/{short(l)}"]["intact-glove"]["knn10"]["est"] for l in LLMS])
-        diffs = np.stack([items(d, ds, cset, f"{l}/intact", t, 10) - items(d, ds, cset, "glove", t, 10) for l in LLMS])
+        pts = np.array([R["pairs"][f"{ds}/{cset}/{t}/{short(l)}"]["intact-glove_wt"]["knn10"]["est"] for l in LLMS])
+        diffs = np.stack([items(d, ds, cset, f"{l}/intact", t, 10) - items(d, ds, cset, "glove_wt", t, 10) for l in LLMS])
         med_b = np.median(bs.means(diffs) - diffs.mean(1, keepdims=True) + pts[:, None], axis=0)
         lo, hi = np.percentile(med_b, [2.5, 97.5])
         per_v[t] = {"est": float(np.median(pts)), "lo": float(lo), "hi": float(hi)}
@@ -310,24 +335,12 @@ def depth(d: Data, bs: Boot, ds, cset, t="dinov2g") -> dict:
 
 
 def tie_check(res: Path) -> dict | None:
-    """§10: share of WIT-orig captions whose 10th and 11th tfidf neighbours tie exactly."""
-    f = res / "data" / "captions_wit_eval.parquet"
+    """§10: mutual kNN (k = 10) of the count-based rungs over 20 random tie-breaks."""
+    f = res / "fixed_ties.json"
     if not f.exists():
         return None
-    import pandas as pd
-    import torch
-    from sklearn.feature_extraction.text import TfidfVectorizer
-
-    texts = pd.read_parquet(f)["orig"].tolist()
-    x = TfidfVectorizer(lowercase=True, sublinear_tf=True, dtype=np.float32).fit_transform(texts)
-    x = torch.tensor(x.toarray())
-    n, tied = x.shape[0], 0
-    for s in range(0, n, 2048):
-        sim = x[s : s + 2048] @ x.T
-        sim[torch.arange(sim.shape[0]), torch.arange(s, s + sim.shape[0])] = -1.0
-        top = sim.topk(11, dim=1).values
-        tied += int((top[:, 9] == top[:, 10]).sum())
-    return {"share": tied / n, "rule_triggered": tied / n > 0.10}
+    return {k: {"seed0": v[0][0], "mean": float(np.mean(v, 0)[0]), "min": float(np.min(v, 0)[0]),
+                "max": float(np.max(v, 0)[0])} for k, v in json.loads(f.read_text()).items()}  # fmt: skip
 
 
 # ---------------------------------------------------------------- outputs
@@ -340,16 +353,15 @@ def fmt(e: dict, p=3) -> str:
 
 
 def write_summary(out: Path, L: dict, R: dict, ties) -> None:
-    w = []
-    w.append("# exp-036 (E1): representation ladder per caption regime\n")
-    w.append("Calibrated scores: raw max over the layer grid minus the mean of its null of the max "
-             "(200 permutations). n = 10,240 (COCO 5,000). LLM rungs: median over the 10 core LLMs "
-             "[min, max].\n")
+    w = ["# exp-036 (E1): representation ladder per caption regime\n",
+         "Calibrated scores: raw max over the layer grid minus the mean of its null of the max (200 "
+         "permutations). n = 10,240 (COCO 5,000). No text baseline sees the evaluation captions' word "
+         "distribution (changelog 2026-12-11). LLM rungs: median over the 10 core LLMs [min, max].\n"]  # fmt: skip
     for m, label in (("knn10", "mutual kNN, k = 10 (primary)"), ("knn100", "mutual kNN, k = 100"), ("cka", "linear CKA")):
         w.append(f"\n## Ladder, {label}\n")
         for t in TARGETS:
             w.append(f"\n**{VNAME[t]}**\n")
-            w.append("| Regime | tfidf | bow | glove | wiki300 | emb | shuf | intact |\n|---|---|---|---|---|---|---|---|")
+            w.append("| Regime | " + " | ".join(LEX) + " | emb | shuf | intact |\n|" + "---|" * (len(LEX) + 4))
             for ds, cset, lab in REGIMES:
                 e = L[f"{ds}/{cset}/{t}/{m}"]
                 cells = [f"{e[r]:.3f}" for r in LEX]
@@ -357,18 +369,40 @@ def write_summary(out: Path, L: dict, R: dict, ties) -> None:
                     v = np.array([e[f"{short(l)}/{c}"] for l in LLMS])
                     cells.append(f"{np.median(v):.3f} [{v.min():.3f}, {v.max():.3f}]")
                 w.append(f"| {lab} | " + " | ".join(cells) + " |")
-    w.append("\n## Lexical sensitivity rungs (appendix), mutual kNN k = 10, DINOv2-g\n")
-    w.append("| Regime | tfidf | tfidf_raw | tfidf_stop | ngram12 |\n|---|---|---|---|---|")
+    w.append("\n## Lexical sensitivity rungs, DINOv2-g (mutual kNN k = 10 / CKA)\n")
+    sens = ["counts", "bow", "tfidf_wt", "tfidf_wt_raw", "glove_wt", "glove_mean"]
+    w.append("| Regime | " + " | ".join(sens) + " |\n|" + "---|" * (len(sens) + 1))
     for ds, cset, lab in REGIMES:
-        e = L[f"{ds}/{cset}/dinov2g/knn10"]
-        w.append(f"| {lab} | " + " | ".join(f"{e[r]:.3f}" for r in ["tfidf"] + LEX_APPENDIX) + " |")
+        a, c = L[f"{ds}/{cset}/dinov2g/knn10"], L[f"{ds}/{cset}/dinov2g/cka"]
+        w.append(f"| {lab} | " + " | ".join(f"{a[r]:.3f} / {c[r]:.3f}" for r in sens) + " |")
 
-    w.append("\n## Across LLMs (mean over the 4 vision-only models per LLM; bootstrap over LLMs), k = 10\n")
-    names = list(next(iter(R["across_llms"].values())))
-    w.append("| Regime | " + " | ".join(names) + " |\n|---|" + "---|" * len(names))
+    w.append("\n## Steps between lexical rungs (image bootstrap CI), k = 10\n")
+    w.append("| Regime | vision | " + " | ".join(f"{a} − {b}" for a, b in STEPS) + " |\n|" + "---|" * (len(STEPS) + 2))
     for ds, cset, lab in REGIMES:
-        a = R["across_llms"][f"{ds}/{cset}"]
-        w.append(f"| {lab} | " + " | ".join(f"{a[n]['mean']:+.3f} [{a[n]['lo']:+.3f}, {a[n]['hi']:+.3f}]" for n in names) + " |")
+        for t in TARGETS:
+            w.append(f"| {lab} | {VNAME[t]} | " + " | ".join(fmt(R["steps"][f"{ds}/{cset}/{t}/{a}-{b}"]["knn10"]) for a, b in STEPS) + " |")
+
+    names = [c[0] for c in CONTRASTS]
+    for m, label in (("knn10", "mutual kNN k = 10"), ("knn100", "mutual kNN k = 100"), ("cka", "linear CKA"),
+                     ("knn10_fixed", "robustness: fixed readout, mutual kNN k = 10"), ("cka_fixed", "robustness: fixed readout, CKA")):  # fmt: skip
+        w.append(f"\n## Contrasts across LLMs, {label} (mean over the 4 vision-only models per LLM; bootstrap over LLMs; [LLMs > 0 of 10])\n")
+        w.append("| Regime | " + " | ".join(names) + " |\n|" + "---|" * (len(names) + 1))
+        for ds, cset, lab in REGIMES:
+            a = R["across_llms"][f"{ds}/{cset}"]
+            w.append(f"| {lab} | " + " | ".join(
+                f"{a[n][m]['mean']:+.3f} [{a[n][m]['lo']:+.3f}, {a[n][m]['hi']:+.3f}] ({a[n][m]['n_pos']})" for n in names) + " |")
+    w.append("\n## Family means of the contrasts, k = 10 (4 vision-only models)\n")
+    w.append("| Regime | contrast | " + " | ".join(FAMILY.values()) + " |\n|" + "---|" * 7)
+    for ds, cset, lab in REGIMES:
+        for n in names:
+            f = R["across_llms"][f"{ds}/{cset}"][n]["knn10"]["family"]
+            w.append(f"| {lab} | {n} | " + " | ".join(f"{f[x]:+.3f}" for x in FAMILY.values()) + " |")
+    w.append("\n## Contrasts by vision model (mean over LLMs), k = 10 / CKA\n")
+    w.append("| Regime | contrast | " + " | ".join(VNAME[t] for t in TARGETS) + " |\n|" + "---|" * 7)
+    for ds, cset, lab in REGIMES:
+        for n in names:
+            a = R["across_llms"][f"{ds}/{cset}"][n]
+            w.append(f"| {lab} | {n} | " + " | ".join(f"{a['knn10']['by_vision'][t]:+.3f} / {a['cka']['by_vision'][t]:+.3f}" for t in TARGETS) + " |")
 
     def per_llm_table(title, get):
         w.append(f"\n## {title}\n")
@@ -376,17 +410,15 @@ def write_summary(out: Path, L: dict, R: dict, ties) -> None:
         for l in LLMS:
             w.append(f"| {short(l)} | " + " | ".join(fmt(get(f"{ds}/{cset}/dinov2g/{short(l)}")) for ds, cset, _ in REGIMES) + " |")
 
-    per_llm_table("R1: intact − glove, k = 10, DINOv2-g", lambda k: R["R1"][k]["intact-glove"]["knn10"])
-    per_llm_table("R1: intact − wiki300, k = 10, DINOv2-g", lambda k: R["R1"][k]["intact-wiki300"]["knn10"])
-    per_llm_table("R2: shuf − emb, k = 10, DINOv2-g", lambda k: R["R2"][k]["shuf-emb"]["knn10"])
-    per_llm_table("R2: shuf − glove, k = 10, DINOv2-g", lambda k: R["R2"][k]["shuf-glove"]["knn10"])
-    per_llm_table("R3: intact − shuf, calibrated peaks, k = 10, DINOv2-g", lambda k: R["R3"][k]["knn10"])
-    per_llm_table("R3: intact − shuf, calibrated peaks, linear CKA (jackknife CI), DINOv2-g", lambda k: R["R3"][k]["cka"])
+    for n in names:
+        per_llm_table(f"{n}, calibrated peaks, k = 10, DINOv2-g (image bootstrap CI)", lambda k, n=n: R["pairs"][k][n]["knn10"])
+    for n in ("intact-tfidf_wt", "intact-glove_wt", "intact-shuf"):
+        per_llm_table(f"{n}, calibrated peaks, linear CKA, DINOv2-g (jackknife CI)", lambda k, n=n: R["pairs"][k][n]["cka"])
     per_llm_table("R3 sensitivity (frozen rule): intact − shuf at the common cell c*, k = 10, DINOv2-g",
                   lambda k: R["R3_cstar"][k]["knn10"])
 
     rd = R["R1_DOCCI"]
-    w.append("\n## R1-DOCCI (equivalence of intact and glove within ±0.02, k = 10)\n")
+    w.append("\n## R1-DOCCI (equivalence of intact and glove_wt within ±0.02, k = 10)\n")
     w.append(f"- LLMs with the CI inside ±0.02 on DINOv2-g: **{rd['n_llm_inside']}/10** (rule: ≥ 8).")
     w.append(f"- Vision-only models with the median-LLM CI inside ±0.02: **{rd['n_vision_inside']}/4** (rule: ≥ 3).")
     for t, v in rd["median_llm_per_vision"].items():
@@ -402,32 +434,41 @@ def write_summary(out: Path, L: dict, R: dict, ties) -> None:
         med = "—" if r4["median_first"] is None else f"{r4['median_first']:.2f}"
         w.append(f"| {lab} | {firsts} | {med} | {r4['n_agree']}/10 | {r4['consistent']} |")
 
-    w.append("\n## Stop check (§10): WIT-orig lexical ties at the 10th neighbour\n")
+    w.append("\n## §10: 20 random tie-breaks, raw mutual kNN k = 10 (the rows use tie seed 0)\n")
     if ties is None:
-        w.append("Not computed (captions not found).")
+        w.append("Not computed.")
     else:
-        w.append(f"Share with the 10th and 11th tfidf neighbours tied: {ties['share']:.1%} "
-                 f"(rule: > 10% triggers the 20-tie-seed lexical readout): **{'triggered' if ties['rule_triggered'] else 'not triggered'}**.")
+        w.append("| rung (dataset/set/vision) | seed 0 | mean | min | max |\n|---|---|---|---|---|")
+        for k, v in ties.items():
+            if "/dinov2g/" in k:
+                w.append(f"| {k} | {v['seed0']:.4f} | {v['mean']:.4f} | {v['min']:.4f} | {v['max']:.4f} |")
+        w.append(f"\nLargest |seed 0 − mean| over all regimes and vision models: {max(abs(v['seed0'] - v['mean']) for v in ties.values()):.5f}.")
     (out / "summary.md").write_text("\n".join(w) + "\n", encoding="utf-8")
 
 
 def fig_ladder(out: Path, L: dict) -> None:
-    rungs = LEX + ["emb", "shuf", "intact"]
-    fig, axes = plt.subplots(1, 4, figsize=(15, 3.6), sharey=True)
-    for ax, (ds, cset, lab) in zip(axes, REGIMES):
-        e = L[f"{ds}/{cset}/dinov2g/knn10"]
-        for x, r in enumerate(rungs):
-            if r in LEX:
-                ax.plot(x, e[r], "o", color="0.3")
-            else:
-                v = np.array([e[f"{short(l)}/{r}"] for l in LLMS])
-                ax.vlines(x, v.min(), v.max(), color="C0", lw=6, alpha=0.3)
-                ax.plot(np.full(len(v), x), v, ".", color="C0", ms=4)
-                ax.plot(x, np.median(v), "_", color="C0", ms=16, mew=2)
-        ax.set_xticks(range(len(rungs)), rungs, rotation=45)
-        ax.set_title(lab, fontsize=10)
-        ax.axhline(0, color="0.8", lw=0.8)
-    axes[0].set_ylabel("calibrated mutual kNN (k = 10)\nvs DINOv2-g")
+    """Every rung as its median and min..max over (LLM x) the four vision-only models; CLIP apart."""
+    rungs = ["counts", "tfidf_wt", "glove_wt", "emb", "shuf", "intact"]
+    names = ["word\ncounts", "TF-IDF\n(WikiText)", "GloVe", "LLM input\nembeddings", "LLM,\nshuffled", "LLM,\nintact"]
+    fig, axes = plt.subplots(2, 4, figsize=(15, 6.2), sharey="row", sharex=True)
+    for row, (m, ylab) in enumerate((("knn10", "calibrated mutual kNN, k = 10"), ("cka", "calibrated linear CKA"))):
+        for ax, (ds, cset, lab) in zip(axes[row], REGIMES):
+            for x, r in enumerate(rungs):
+                def vals(ts, r=r):
+                    return np.array([L[f"{ds}/{cset}/{t}/{m}"][q] for t in ts
+                                     for q in ([r] if r in LEX else [f"{short(l)}/{r}" for l in LLMS])])  # fmt: skip
+                c = "0.35" if r in LEX else "C0"
+                v, p = vals(VISION), vals(["dinov2g"])
+                ax.vlines(x, v.min(), v.max(), color=c, lw=7, alpha=0.25)
+                ax.plot(x, np.median(p), "o", color=c, ms=6)
+                u = vals(["cliph"])
+                ax.vlines(x + 0.22, u.min(), u.max(), color="C1", lw=2, alpha=0.6)
+                ax.plot(x + 0.22, np.median(u), "_", color="C1", ms=8)
+            ax.axhline(0, color="0.8", lw=0.8)
+            ax.set_xticks(range(len(rungs)), names, rotation=60, fontsize=8)
+            if row == 0:
+                ax.set_title(lab, fontsize=10)
+        axes[row][0].set_ylabel(ylab)
     fig.tight_layout()
     for ext in ("png", "pdf"):
         fig.savefig(out / f"fig_ladder.{ext}", dpi=150)
@@ -462,8 +503,8 @@ def check_items(d: Data) -> float:
                 r = d.row(ds, cset, f"{llm}/intact", t)
                 i, v = r["cells"]["knn10"]
                 worst = max(worst, abs(items(d, ds, cset, f"{llm}/intact", t, 10).mean() - r["knn"]["10"][i][v]))
-            r = d.row(ds, cset, "glove", t)
-            worst = max(worst, abs(items(d, ds, cset, "glove", t, 10).mean() - max(r["knn"]["10"][0])))
+            r = d.row(ds, cset, "glove_wt", t)
+            worst = max(worst, abs(items(d, ds, cset, "glove_wt", t, 10).mean() - max(r["knn"]["10"][0])))
     return worst
 
 
