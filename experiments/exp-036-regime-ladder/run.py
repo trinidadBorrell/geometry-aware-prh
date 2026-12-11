@@ -269,14 +269,14 @@ def load_llm(repo: str):
 
 
 def llm_layers(model, tok, texts: list[str], budget: int) -> list[torch.Tensor]:
-    """PRH-prepared layers (clamp at q = 0.95 over all layers, l2), each [n, d] on the GPU."""
+    """PRH-prepared layers (clamp at q = 0.95 over all layers, l2), each [n, d] float32 on the CPU."""
     P2 = _module("exp022_phase2", ROOT / "exp-022-lexical-validation" / "phase2.py")
     R26 = _module("exp026_run", ROOT / "exp-026-word-masking" / "run.py")
     ids = P2.tokenise(tok, texts, True)
     with torch.no_grad():
         f = P2.X20.mean_pooled_ids(model.base_model, tok, ids, budget)  # [n, L, d] float32, CPU
     v = R26.clamp_value(f, "cuda")
-    out = [F.normalize(f[:, i].cuda().clamp(-float(v), float(v)), dim=-1) for i in range(f.shape[1])]
+    out = [F.normalize(f[:, i].cuda().clamp(-float(v), float(v)), dim=-1).cpu() for i in range(f.shape[1])]
     del f
     return out
 
@@ -302,9 +302,10 @@ def stage_llm(a, store) -> None:
                 t0 = time.time()
                 texts = caps[cset].tolist()
                 intact = llm_layers(model, tok, texts, a.tokens)
-                shuf = [llm_layers(model, tok, shuffle_texts(texts, s), a.tokens) for s in seeds_for(cset)]
+                rep_i = SC.TextRep([intact], "cuda")
+                shuf = (llm_layers(model, tok, shuffle_texts(texts, s), a.tokens) for s in seeds_for(cset))
+                rep_s = SC.TextRep(shuf, "cuda")  # one seed's raw features at a time
                 t1 = time.time()
-                rep_i, rep_s = SC.TextRep([intact], "cuda"), SC.TextRep(shuf, "cuda")
                 L = len(intact)
                 rows, items = [], {}
                 base = {"dataset": ds, "role": a.role, "set": cset, "llm": repo, "n_layers": L}
@@ -343,7 +344,9 @@ def stage_llm(a, store) -> None:
                 del intact, shuf, rep_i, rep_s
                 gc.collect()
                 torch.cuda.empty_cache()
-                log(f"{repo} {ds}/{a.role} {cset}: forward {t1 - t0:.0f}s, score {time.time() - t1:.0f}s")
+                log(f"{repo} {ds}/{a.role} {cset}: forward {t1 - t0:.0f}s, score {time.time() - t1:.0f}s, "
+                    f"peak GPU {torch.cuda.max_memory_allocated() / 2**30:.0f} GiB")
+                torch.cuda.reset_peak_memory_stats()
             del model, tok
             gc.collect()
             torch.cuda.empty_cache()

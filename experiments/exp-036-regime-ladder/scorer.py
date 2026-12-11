@@ -82,25 +82,31 @@ class Target:
 
 
 class TextRep:
-    """Text side of one representation: per seed, per layer, neighbour lists and centred features."""
+    """Text side of one representation: per seed, per layer, neighbour lists (on `dev`) and centred
+    features (kept on `keep`, the CPU by default, and moved to `dev` one layer at a time: at
+    n = 10240 a 9B LLM's seeds take 6 GB each). `seeds` may be a generator, so only one seed's raw
+    features need to exist at a time."""
 
-    def __init__(self, seeds: list[list[torch.Tensor]], dev, k_max: int = max(KS)):
-        self.S, self.L = len(seeds), len(seeds[0])
-        self.n = seeds[0][0].shape[0]
-        self.idx = torch.stack(
-            [torch.stack([knn_indices(x.to(dev).float(), k_max, TIE_SEED) for x in s]) for s in seeds]
-        )  # [S, Lt, n, k_max]
-        self.xc, self.tr, self.nrm = [], [], []
+    def __init__(self, seeds, dev, k_max: int = max(KS), keep="cpu"):
+        self.dev = dev
+        idx, self.xc, self.tr, self.nrm = [], [], [], []
         for s in seeds:
-            xs, ts, ns = [], [], []
+            ii, xs, ts, ns = [], [], [], []
             for x in s:
-                c = _centred64(x.to(dev))
+                x = x.to(dev)
+                ii.append(knn_indices(x.float(), k_max, TIE_SEED))
+                c = _centred64(x)
                 ts.append(float((c * c).sum()))
                 ns.append(float(_gram_norm(c)))
-                xs.append(c.float())
+                xs.append(c.float().to(keep))
+                del c, x
+            idx.append(torch.stack(ii))
             self.xc.append(xs)
             self.tr.append(ts)
             self.nrm.append(ns)
+        self.idx = torch.stack(idx)  # [S, Lt, n, k_max]
+        self.S, self.L = len(self.xc), len(self.xc[0])
+        self.n = self.xc[0][0].shape[0]
 
 
 def _gram_norm(c: torch.Tensor) -> torch.Tensor:
@@ -132,7 +138,7 @@ def cka_null_max(t: Target, r: TextRep, perms: list[torch.Tensor]) -> tuple[torc
     """Per permutation: max over cells, and over the first text layer, of the seed-mean CKA."""
     acc = torch.zeros(len(perms), r.L, t.grams.shape[0], dtype=torch.float64, device=t.grams.device)
     for s in range(r.S):
-        tg = torch.stack([unit_gram(x) for x in r.xc[s]])  # [Lt, n, n]
+        tg = torch.stack([unit_gram(x.to(t.grams.device)) for x in r.xc[s]])  # [Lt, n, n]
         for j, p in enumerate(perms):
             acc[j] += gram_dots(tg, t.grams[:, p][:, :, p])
         del tg
@@ -169,7 +175,7 @@ def cka_grid(t: Target, r: TextRep, perm: torch.Tensor | None = None) -> torch.T
     tn = torch.tensor(t.nrm, dtype=torch.float64, device=out.device)
     for s in range(r.S):
         for i, x in enumerate(r.xc[s]):
-            parts = (x.T @ y).split(t._splits, dim=1)
+            parts = (x.to(y.device).T @ y).split(t._splits, dim=1)
             sq = torch.stack([(c.double() ** 2).sum() for c in parts])
             out[i] += sq / (r.nrm[s][i] * tn)
     return out / r.S
@@ -230,7 +236,7 @@ def cka_jackknife(t: Target, r: TextRep, cells: list[tuple[int, int]], blocks: i
             ly, ny = (y * y).sum(), _gram_norm(y)
             acc = 0.0
             for s in range(r.S):
-                x = _centred64(r.xc[s][i][keep])
+                x = _centred64(r.xc[s][i].to(keep.device)[keep])
                 cross = (x.float().T @ y.float()).double()
                 lx, nx = (x * x).sum(), _gram_norm(x)
                 acc += float(((cross * cross).sum() - lx * ly / (m - 1)) / (nx * ny))
