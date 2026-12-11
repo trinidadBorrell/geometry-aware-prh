@@ -26,6 +26,11 @@ of its unit features for captions 1..m (word-based rungs: the m captions joined)
 caption j alone (five replications of E1's COCO comparison), and how well a representation of
 caption 1 aligns with the same representation of caption 2 (what two describers share).
 
+`weights`: how much the word-vector baselines depend on the word weights. Every E1 regime, each
+set of word vectors, weights: none; WikiText IDF (E1's); -log p and SIF, 1e-3 / (1e-3 + p)
+(Arora et al. 2017, without their component removal, which is fitted on the set), with p from the
+`wordfreq` package; and IDF from the evaluation captions (E1's frozen rungs, for disclosure).
+
     uv run --no-sync python experiments/exp-040-beyond-words/beyond_words.py weighted --e1 <E1 folder> --out <dir>
     uv run --no-sync --with nltk python experiments/exp-040-beyond-words/beyond_words.py disjoint --e1 .. --exp029 .. --out ..
 """
@@ -420,9 +425,48 @@ def stage_five(a) -> None:
         gc.collect()
 
 
+def stage_weights(a) -> None:
+    import pandas as pd
+    import wordfreq
+    from sklearn.feature_extraction.text import CountVectorizer
+
+    data = a.e1 / "data"
+    vec = RF.load_vectors(a.exp029)
+    out_f = a.out / "weights.jsonl"
+    out_f.unlink(missing_ok=True)
+    for ds, c in (("coco", "c1"), ("wit", "orig"), ("docci", "dfull"), ("wit", "gfull")):
+        texts = pd.read_parquet(data / f"captions_{ds}_eval.parquet")[c].tolist()
+        cv = CountVectorizer(lowercase=True, dtype=np.float32)
+        x = cv.fit_transform(texts)
+        words = cv.get_feature_names_out()
+        idf = RF.wikitext_idf(list(words), a.out / f"df_weights_{ds}_{c}.json")
+        p = np.array([max(wordfreq.word_frequency(w, "en"), 1e-9) for w in words])
+        df = np.asarray((x > 0).sum(0)).ravel()
+        weights = {"none": np.ones(len(words)), "wikitext": np.array([idf[w] for w in words]), "neglogp": -np.log(p),
+                   "sif": 1e-3 / (1e-3 + p), "evalidf": np.log((1 + len(texts)) / (1 + df)) + 1}  # fmt: skip
+        rungs = {}
+        for wn, w in weights.items():
+            xw = x.multiply(w[None].astype(np.float32)).tocsr()
+            if ds == "coco":
+                rungs["bag", wn] = R36._dense_unit(xw)
+            for vn, (row, vecs) in vec.items():
+                m = np.zeros((len(words), vecs.shape[1]), dtype=np.float32)
+                hit = np.array([row.get(t, -1) for t in words])
+                m[hit >= 0] = vecs[hit[hit >= 0]]
+                rungs[vn, wn] = R36._dense_unit(np.ascontiguousarray(xw @ m, dtype=np.float32))
+        for key in R36.PREP.VISION:
+            t, _ = RF.load_target(data, ds, key)
+            for r, res in zip(rungs, RF.score_rungs(t, SC.TextRep([list(rungs.values())], "cuda"), 20), strict=True):
+                with out_f.open("a") as fh:
+                    fh.write(json.dumps({"dataset": ds, "set": c, "target": key, "vectors": r[0], "weights": r[1], **_cal(res)}) + "\n")
+            del t
+            torch.cuda.empty_cache()
+        R36.log(f"weights: {ds} {c}, {len(rungs)} rungs")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=["weighted", "disjoint", "order", "five"])
+    p.add_argument("stage", choices=["weighted", "disjoint", "order", "five", "weights"])
     p.add_argument("--e1", type=Path, required=True, help="the E1 (exp-036) run folder")
     p.add_argument("--exp029", type=Path)
     p.add_argument("--activations", type=Path, default=Path("/workspace/activations"))
@@ -433,7 +477,7 @@ def main() -> None:
     a = p.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = False
     a.out.mkdir(parents=True, exist_ok=True)
-    {"weighted": stage_weighted, "disjoint": stage_disjoint, "order": stage_order, "five": stage_five}[a.stage](a)
+    {"weighted": stage_weighted, "disjoint": stage_disjoint, "order": stage_order, "five": stage_five, "weights": stage_weights}[a.stage](a)
 
 
 if __name__ == "__main__":
