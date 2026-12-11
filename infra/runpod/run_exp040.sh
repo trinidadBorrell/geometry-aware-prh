@@ -16,7 +16,7 @@ git rev-parse HEAD
   IFS=, read -ra S <<< "${STAGES:-disjoint,weighted,order}"
   for s in "${S[@]}"; do
     P=100; [ "$s" = weighted ] && P=200
-    uv run --no-sync --with nltk python $X "$s" $A --perms $P
+    uv run --no-sync --with nltk python $X "$s" $A --perms $P --ann ${ANN:-/root/fixed/raw/annotations/captions_val2017.json}
   done
 ); echo "job exit status: $?"
 if [ "$GRACE" -ge 0 ]; then

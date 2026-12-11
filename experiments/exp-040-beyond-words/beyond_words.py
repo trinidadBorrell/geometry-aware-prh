@@ -20,6 +20,12 @@ The same scores without the restriction check the pipeline against E1.
 ten core LLMs, intact and word-shuffled (E1's shuffles, seeds 0-2; overlaps averaged over seeds),
 so that the order effect can be read where captions share no word.
 
+`five` (COCO, five human captions per image; exp-039's stored features): the amount of caption,
+with images, writers and style fixed. For m = 1..5 a text representation of an image is the mean
+of its unit features for captions 1..m (word-based rungs: the m captions joined). Also each single
+caption j alone (five replications of E1's COCO comparison), and how well a representation of
+caption 1 aligns with the same representation of caption 2 (what two describers share).
+
     uv run --no-sync python experiments/exp-040-beyond-words/beyond_words.py weighted --e1 <E1 folder> --out <dir>
     uv run --no-sync --with nltk python experiments/exp-040-beyond-words/beyond_words.py disjoint --e1 .. --exp029 .. --out ..
 """
@@ -352,19 +358,82 @@ def stage_order(a) -> None:
     np.savez_compressed(a.out / "order_items.npz", **items)
 
 
+def _cal(r: dict) -> dict:
+    out = {f"knn{k}": float(r["knn"][j].max() - r["knn_nullmax"][:, j].mean()) for j, k in enumerate(SC.KS)}
+    out["cka"] = float(r["cka"].max() - r["cka_nullmax"].mean())
+    return out
+
+
+def stage_five(a) -> None:
+    E39 = R36._module("exp039", R36.ROOT / "exp-039-coco-five-captions" / "extract.py")
+    data = a.e1 / "data"
+    _, caps = E39.captions(a.ann, a.e1.parent / "exp-034-coco-replication" / "d2.parquet")
+    n = len(caps)
+    vec = RF.load_vectors(a.exp029)
+    idf = RF.wikitext_idf(RF.vocabulary([c for cs in caps for c in cs]), a.out / "df_five.json")
+    STATIC = ("counts", "tfidf_wt", "glove_wt", "wiki300_wt", "web300_wt")
+    conds = {f"m{m}": list(range(m)) for m in range(1, 6)} | {f"j{j}": [j] for j in range(1, 5)}
+    static = {}
+    for name, js in conds.items():
+        f = RF.rung_features([" ".join(cs[j] for j in js) for cs in caps], idf, vec)
+        static[name] = {r: R36._dense_unit(f[r]) for r in STATIC}
+    out_f = a.out / "five.jsonl"
+    done = {(r["cond"], r["target"], r["rep"]) for r in map(json.loads, out_f.read_text().splitlines())} if out_f.exists() else set()
+    targets = {}
+    for key in R36.PREP.VISION:
+        targets[key], _ = RF.load_target(data, "coco", key)
+
+    def run(rep_name, cond, layers):
+        rep = None
+        for key, t in targets.items():
+            if (cond, t.short, rep_name) in done or (key != "dinov2g" and cond in ("m2", "m3", "m4")):
+                continue
+            rep = SC.TextRep([layers], "cuda") if rep is None else rep
+            row = {"cond": cond, "target": t.short, "rep": rep_name, **_cal(SC.score(t, rep, 20, 20))}
+            with out_f.open("a") as fh:
+                fh.write(json.dumps(row) + "\n")
+
+    def describers(rep_name, x1, x2):
+        g = []
+        for u, v in zip(x1, x2, strict=True):
+            i1, i2 = (SC.knn_indices(z.float().cuda(), 100, SC.TIE_SEED) for z in (u, v))
+            g.append([vision_member(i1, k, n).gather(1, i2[:, :k]).float().mean().item() for k in KS])
+        with (a.out / "five_describers.jsonl").open("a") as fh:
+            fh.write(json.dumps({"rep": rep_name, "knn10": [x[0] for x in g], "knn100": [x[1] for x in g]}) + "\n")
+
+    for cond, fs in static.items():
+        for r, x in fs.items():
+            run(r, cond, [x])
+    for r in STATIC:
+        describers(r, [static["m1"][r]], [static["j1"][r]])
+    R36.log("five: static done")
+    for repo in R36.CORE_LLMS:
+        t0 = time.time()
+        d = a.activations / repo.replace("/", "__") / "coco_eval_5captions"
+        x = [F.normalize(torch.load(d / f"features_c{j}.pt", map_location="cpu").float(), dim=-1) for j in range(5)]
+        L = x[0].shape[1]
+        describers(repo, x[0].unbind(1), x[1].unbind(1))
+        for cond, js in conds.items():
+            run(repo, cond, [F.normalize(sum(x[j][:, i] for j in js), dim=-1) for i in range(L)])
+        R36.log(f"five: {repo}, {time.time() - t0:.0f}s")
+        del x
+        gc.collect()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=["weighted", "disjoint", "order"])
+    p.add_argument("stage", choices=["weighted", "disjoint", "order", "five"])
     p.add_argument("--e1", type=Path, required=True, help="the E1 (exp-036) run folder")
     p.add_argument("--exp029", type=Path)
     p.add_argument("--activations", type=Path, default=Path("/workspace/activations"))
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--ann", type=Path, help="COCO captions_val2017.json (five)")
     p.add_argument("--perms", type=int, default=200)
     p.add_argument("--batch", type=int, default=5, help="LLMs scored together")
     a = p.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = False
     a.out.mkdir(parents=True, exist_ok=True)
-    {"weighted": stage_weighted, "disjoint": stage_disjoint, "order": stage_order}[a.stage](a)
+    {"weighted": stage_weighted, "disjoint": stage_disjoint, "order": stage_order, "five": stage_five}[a.stage](a)
 
 
 if __name__ == "__main__":
