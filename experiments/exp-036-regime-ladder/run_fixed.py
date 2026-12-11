@@ -151,7 +151,9 @@ def load_target(data: Path, ds: str, key: str):
 
 
 def check_bow(rows: list[dict], out: Path) -> None:
-    """The recomputed bow rows must equal run.py's stored ones (grids and nulls)."""
+    """The recomputed bow rows must equal run.py's stored ones (grids and nulls). Mutual kNN up to
+    5e-4: 73% of COCO captions tie at the 10th neighbour under bow, and rounding orders ties
+    differently on another GPU (the nearly tie-free tfidf rung reproduces to 5e-7)."""
     stored = {}
     for f in out.glob("rows-*.jsonl"):
         for line in f.read_text().splitlines():
@@ -161,8 +163,8 @@ def check_bow(rows: list[dict], out: Path) -> None:
     for r in rows:
         s = stored.get((r["dataset"], r["set"], r["target"]))
         assert s is not None, f"no stored bow row for {r['dataset']}/{r['set']}/{r['target']}"
-        for what, a, b, tol in [("knn", r["knn"]["10"], s["knn"]["10"], 1e-5), ("cka", r["cka"], s["cka"], 1e-4),
-                                ("knn null", r["knn10_nullmax"], s["knn10_nullmax"], 1e-5),
+        for what, a, b, tol in [("knn", r["knn"]["10"], s["knn"]["10"], 5e-4), ("cka", r["cka"], s["cka"], 1e-4),
+                                ("knn null", r["knn10_nullmax"], s["knn10_nullmax"], 5e-4),
                                 ("cka null", r["cka_nullmax"], s["cka_nullmax"], 1e-4)]:  # fmt: skip
             d = float(np.abs(np.array(a) - np.array(b)).max())
             assert d < tol, f"bow {what} differs from the stored row by {d}: {r['dataset']}/{r['set']}/{r['target']}"

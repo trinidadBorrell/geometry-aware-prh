@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../.."
 RES=/workspace/results/${PERSON:-oddharak}
 S=/root/fixed
 GRACE=${GRACE:-1800}
-STAGES=${STAGES:-e1,coco,e2}
+STAGES=${STAGES:-e1,ties,coco,e2}
 X29=$RES/exp-029-ood-word-vectors
 COCO_ROOT=${COCO_ROOT:-$S/activations}
 export HF_HUB_ENABLE_HF_TRANSFER=0 TOKENIZERS_PARALLELISM=false
@@ -31,6 +31,9 @@ job() {
   R="uv run --no-sync python"
   if has e1; then
     $R experiments/exp-036-regime-ladder/run_fixed.py e1 --out "$RES/exp-036-regime-ladder" --exp029 "$X29"
+  fi
+  if has ties; then
+    $R experiments/exp-036-regime-ladder/run_fixed.py ties --out "$RES/exp-036-regime-ladder" --exp029 "$X29"
   fi
   if has coco; then
     $R experiments/exp-034-coco-replication/prepare.py data --out "$S/coco" --raw "$S/raw"
