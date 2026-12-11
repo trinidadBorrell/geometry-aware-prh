@@ -235,4 +235,23 @@ Items to which no rule applies are excluded. N is SugarCrepe's own negative.
   - **Uncertainty:** the paired image bootstrap uses the per-image overlaps at each condition's max cell. CKA uses the jackknife at those cells.
   - **Reason:** the question is how high null-calibrated alignment can go with and without word order. The common cell c* is neither condition's peak when the two peak at different layers, as shuffled text does at shallow layers on COCO. Peaks are also the estimand of R1, R2, PRH and E2 (exp-031), so every contrast in the paper is now read the same way. Pairing does not need a shared cell, because the images are the same. Selection bias is small at n = 10,240: one cell's bootstrap SE is about 0.001 for k = 10.
   - **What stays:** the frozen c* readout is reported as a sensitivity. On the E1 data it agrees with the peak readout within 0.001 across LLMs in every regime. The largest per-LLM gaps are BLOOMZ-1b7 on WIT Gemini (0.026 by peaks vs 0.010 at c*) and OpenLLaMA-3B on COCO (0.012 vs 0.000). R4's depth profiles stay at c*'s vision layer.
+- **2026-12-11, after the E1 and E2 scores, before any score of the rungs below (decided by the PI): no text baseline sees the evaluation captions.**
+  - **Reason:** the frozen `tfidf`, `glove` and `wiki300` take their IDF from the evaluation captions, so they know the word distribution of the whole set. An LLM reads one caption at a time with fixed weights. Comparing the two is not a fair test of what the LLM adds. `domain300` was dropped for the same reason.
+  - **Ladder.** Each rung knows one more thing about a caption, and every weight is fixed before the evaluation captions are seen:
+
+    | Rung | Knows | Definition |
+    |---|---|---|
+    | `counts` | which words | raw word counts, sklearn default tokens, lowercase, l2 rows |
+    | `tfidf_wt` | + which words are informative | sublinear TF x smoothed IDF from WikiText-103 (raw, train; one paragraph over 50 characters = one document), l2 rows. A word absent from WikiText gets the largest IDF. |
+    | `glove_wt` (primary static), `wiki300_wt`, `web300_wt` | + which words are alike | mean of word vectors weighted by count x WikiText IDF: GloVe 6B-300d; PPMI-SVD on Wikipedia and on C4 (exp-029, 10x), d = 300 |
+    | `emb` | the LLM's own word vectors | unchanged |
+    | `shuf` | + the LLM's reading of the words, without their order | unchanged |
+    | `intact` | + word order | unchanged |
+
+  - **Sensitivity rungs** (all reported, none selected): `bow` (binary, unchanged), `tfidf_wt_raw` (raw TF x WikiText IDF), `glove_mean` (GloVe mean without weights, the LLMs' own pooling).
+  - **Removed from the paper:** `tfidf`, `tfidf_raw`, `tfidf_stop`, `ngram12`, `glove` and `wiki300` with evaluation-caption IDF. Their stored scores stay.
+  - **Readouts:** R1 is intact - `tfidf_wt` and intact - `glove_wt`. R1-DOCCI's equivalence rule is read against `glove_wt`. R2 is shuf - `emb` and shuf - `glove_wt`. R3 and section 8 are unchanged.
+  - **Reporting:** levels and paired contrasts only. No shares, ratios or differences of differences of alignment (plan section 3: the scores are not additive). The exploratory share and regime-gain readouts of `exp-036/lexical.py` are withdrawn.
+  - **Robustness:** the fixed readout of section 5.2 (LLM relative depth 0.75, last stored vision layer), applied to every headline contrast. A claim is robust if its sign is unchanged.
+  - **E2:** the same rungs are scored against PRH's 17 vision models on WIT-1024 and COCO-1024 as reference levels. They do not depend on the LLM, so they leave every capability slope unchanged.
 - **2026-12-10, E3 deferred.** Rule-built P3 failed gate G1 (116 of 568 swap_exact images; 171 on swap). E3 is paused until the other experiments are done; no image was scored.
