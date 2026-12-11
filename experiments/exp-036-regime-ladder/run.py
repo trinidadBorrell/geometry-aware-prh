@@ -3,7 +3,7 @@ models, as `experiments/protocol-acl2027.md` fixes it (§1-§5, §7).
 
 Stages:
 - `lexical`: tfidf (primary), bow, tfidf_raw, tfidf_stop, ngram12 (sensitivity); glove (primary
-  static), wiki300, domain300 (PPMI-SVD d = 300 fitted on held-out captions of the regime).
+  static), wiki300 (exp-029's Wikipedia PPMI-SVD, first 300 dims). No vectors fitted on captions.
 - `llm`:     per LLM, per caption set: `intact` (every hidden state, mean over all tokens with BOS,
   PRH clamp + l2) and `shuf` (whole-word shuffles, seeds 0-4 for short sets, 0-2 for long; the
   seed mean). `emb` is `intact`'s layer 0 (no separate pass).
@@ -43,12 +43,6 @@ CORE_LLMS = [
     "unsloth/gemma-2-2b", "unsloth/gemma-2-9b",
 ]  # fmt: skip
 LONG = {"gfull", "dfull"}
-FIT = {  # set -> held-out fit corpus for domain300
-    "orig": ("wit_fit.parquet", "caption"),
-    "gfull": ("wit_fit.parquet", "gemini_caption"),
-    "c1": ("coco_fit.txt", None),
-    "dfull": ("docci_dev", None),
-}
 
 
 def _module(name: str, path: Path):
@@ -202,40 +196,12 @@ def idf_mean(texts: list[str], vocab: list[str], vecs: np.ndarray) -> np.ndarray
     return np.ascontiguousarray(x @ vecs[np.array([keep[w] for w in words])], dtype=np.float32)
 
 
-def domain_vectors(a, cset: str) -> tuple[list[str], np.ndarray]:
-    """exp-029's PPMI-SVD recipe (vocab 50k, min count 5, +-5 window), d = 300, cached per corpus."""
-    import pandas as pd
-
-    WD = _module("exp029_words", ROOT / "exp-029-ood-word-vectors" / "words.py")
-    src, col = FIT[cset]
-    name = f"{src.split('.')[0]}_{col or 'text'}"
-    path = a.out / "vectors" / f"domain300_{name}.npz"
-    if not path.exists():
-        if src.endswith(".parquet"):
-            lines = pd.read_parquet(a.data / src, columns=[col])[col].tolist()
-        elif src == "docci_dev":
-            lines = captions(a, "docci", "dev")["dfull"].tolist()
-        else:
-            lines = (a.data / src).read_text(encoding="utf-8").splitlines()
-        an = WD.analyzer()
-        docs = lambda: (an(t) for t in lines)  # noqa: E731
-        vocab = WD.build_vocab(docs(), 50000, 5)
-        index = {w: i for i, w in enumerate(vocab)}
-        p = WD.ppmi_sparse(WD.cooc_window(WD.to_ids(docs(), index), len(vocab), 5))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(path, vocab=np.array(vocab), vecs=WD.vectors(p, 300).astype(np.float32))
-        log(f"domain300 {name}: {len(vocab)} words from {len(lines)} texts")
-    z = np.load(path)
-    return [str(w) for w in z["vocab"]], z["vecs"].astype(np.float32)
-
-
 def static_feats(a, cset: str, texts: list[str], glove) -> dict[str, np.ndarray]:
     out = {"glove": idf_mean(texts, glove[0][1:], glove[1][1:])}
     wiki = sorted(a.exp029.glob("vectors/*wiki*10x*.npz")) if a.exp029 else []
     if wiki:
         z = np.load(wiki[0])
         out["wiki300"] = idf_mean(texts, [str(w) for w in z["vocab"]], z["vecs"][:, :300].astype(np.float32))
-    out["domain300"] = idf_mean(texts, *domain_vectors(a, cset))
     return out
 
 

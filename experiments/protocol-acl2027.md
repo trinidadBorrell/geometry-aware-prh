@@ -226,4 +226,8 @@ Items to which no rule applies are excluded. N is SugarCrepe's own negative.
   - **Extended capability panel (§2, E2):** Pythia and OLMo-2 are removed. The panel is exp-031's 15 LLMs plus Qwen2.5-0.5B, Qwen2.5-3B, Llama-3.2-1B and Gemma-2-2B.
   - **Permutations:** both measures keep 200. The CKA permutations reindex centred Gram matrices (as `layer_calibration` did in exp-016), in float32 chunks summed in float64. This was checked at n = 10,240 to 6e-8 against float64 CKA.
   - **Robustness protocol (§5.2):** the development sets are scored against DINOv2-g only, the primary vision model.
+- **2026-12-11, before any E1 scores (decided by the PI): no word vectors fitted on captions.**
+  - **Dropped rung:** `domain300` is removed.
+  - **R1:** reads (intact − `glove`) and (intact − `wiki300`).
+  - **R1-DOCCI:** its equivalence rule is now read against `glove`, the primary static rung: (intact − `glove`) with its 95% CI inside ±0.02 for at least 8/10 LLMs on DINOv2-g and at least 3/4 vision-only models. This is a stronger test than the one it replaces, since general-text vectors have no caption-specific co-occurrence.
 - **2026-12-10, E3 deferred.** Rule-built P3 failed gate G1 (116 of 568 swap_exact images; 171 on swap). E3 is paused until the other experiments are done; no image was scored.

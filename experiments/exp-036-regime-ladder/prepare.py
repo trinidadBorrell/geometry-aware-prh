@@ -5,12 +5,10 @@ Stages (each skips what exists):
               drew it (evaluation) and the remainder (development); images downscaled to 512 px
               once, as exp-022. -> <data>/docci.parquet (example_id, caption, image, role)
 - `wit`:      WIT held-out rows from Koepke et al.'s wit_1m (the evaluation set is its first
-              10,240 rows, exp-006/016): rows 10,240-20,479 with images (development) and the
-              captions of rows 20,480-120,479 (domain-fitted word vectors). The first 64 rows are
-              checked against exp-016's d2.parquet. -> <data>/wit_dev.parquet, wit_fit.parquet
+              10,240 rows, exp-006/016): rows 10,240-20,479 with images (development). The first
+              64 rows are checked against exp-016's d2.parquet. -> <data>/wit_dev.parquet
 - `coco`:     COCO val2017 (evaluation, exp-034's d2.parquet order), 5,000 train2017 images drawn
-              with seed 0 (development), all train2017 captions (domain fit).
-              -> <data>/coco_dev.parquet, coco_fit.txt
+              with seed 0 (development). -> <data>/coco_dev.parquet
 - `captions`: caption sets (full captions; `first_sentences` keeps the truncation option). -> <data>/captions_<dataset>_<role>.parquet, one column per set
 - `vision`:   the five vision models x datasets, 7 evenly spaced blocks (exp-016's layer rule and
               file format), cache first: /workspace/activations/<model>/<dataset>/features.pt with
@@ -41,7 +39,7 @@ WIT_REPO = "datasets/askoepke/wit_1m_recaptioned"
 COCO_ANN = "http://images.cocodataset.org/annotations/annotations_trainval2017.zip"
 COCO_VAL = "http://images.cocodataset.org/zips/val2017.zip"
 COCO_IMG = "http://images.cocodataset.org/train2017/{}"
-N_EVAL, N_FIT = 10240, 100_000
+N_EVAL = 10240
 VISION = {  # key -> (model, pooling)
     "dinov2g": ("vit_giant_patch14_dinov2.lvd142m", "cls"),
     "maeh": ("vit_huge_patch14_224.mae", "cls"),
@@ -175,10 +173,6 @@ def stage_wit(a) -> None:
         dev = dev[dev["image"].notna()].reset_index(drop=True)
         dev.to_parquet(a.data / "wit_dev.parquet")
         log(f"WIT development: {len(dev)} rows")
-    if not (a.data / "wit_fit.parquet").exists():
-        fit = _wit_rows(2 * N_EVAL, 2 * N_EVAL + N_FIT, ["original_caption", "gemini_caption"])
-        fit.rename(columns={"original_caption": "caption"}).to_parquet(a.data / "wit_fit.parquet")
-        log(f"WIT fit captions: {len(fit)} rows")
 
 
 def stage_coco(a) -> None:
@@ -199,11 +193,6 @@ def stage_coco(a) -> None:
             (raw / f".{z.name}.done").touch()
     PC = _module("exp034_prepare", ROOT / "exp-034-coco-replication" / "prepare.py")
     train = PC.captions_by_image(raw / "annotations" / "captions_train2017.json")
-    if not (a.data / "coco_fit.txt").exists():
-        with (a.data / "coco_fit.txt").open("w", encoding="utf-8") as fh:
-            for i in sorted(train):
-                for c in train[i]:
-                    fh.write(c + "\n")
     if not (a.data / "coco_dev.parquet").exists():
         ids = sorted(train)
         pick = sorted(np.random.default_rng(0).permutation(len(ids))[:5000].tolist())
