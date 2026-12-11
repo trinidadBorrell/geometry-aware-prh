@@ -15,7 +15,8 @@ PERSON=${PERSON:-oddharak}
 RES=/workspace/results/$PERSON
 OUT=$RES/exp-037-capability-panel
 S=/root/exp037
-CACHE=$S/activations          # COCO-1024 ViTs and every text feature of this run
+CACHE=${CACHE:-$S/activations}  # COCO-1024 ViTs and every text feature of this run (a volume copy
+                                # lets other pods run the score stage)
 VOL_HUB=/workspace/.cache/huggingface/hub
 STAGES=${STAGES:-coco,extract,score,bench}
 GRACE=${GRACE:-600}
@@ -23,7 +24,7 @@ X31=experiments/exp-031-shuffled-capability
 OLD="bigscience/bloomz-560m bigscience/bloomz-1b1 bigscience/bloomz-1b7 bigscience/bloomz-3b bigscience/bloomz-7b1 openlm-research/open_llama_3b openlm-research/open_llama_7b openlm-research/open_llama_13b huggyllama/llama-7b huggyllama/llama-13b Qwen/Qwen2.5-1.5B Qwen/Qwen2.5-7B unsloth/Llama-3.2-3B NousResearch/Meta-Llama-3.1-8B unsloth/gemma-2-9b"
 NEW="Qwen/Qwen2.5-0.5B Qwen/Qwen2.5-3B unsloth/Llama-3.2-1B unsloth/gemma-2-2b"
 LLMS=${LLMS:-"$OLD $NEW"}
-TRANSFORMS="reext shufw0 shufw1 shufw2"
+TRANSFORMS=${TRANSFORMS:-"reext shufw0 shufw1 shufw2"}  # one per pod to split the score stage
 export HF_HUB_ENABLE_HF_TRANSFER=0 TOKENIZERS_PARALLELISM=false
 export UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy
 export HF_HOME=/root/hf-scratch HF_HUB_CACHE=/root/hf-scratch/hub
@@ -55,8 +56,8 @@ job() {
     $R experiments/exp-034-coco-replication/prepare.py vit --only-1024 --out "$S/coco" --raw "$S/raw" \
       --cache "$CACHE" --scratch "$S"
   fi
-  [ -s "$S/wit_texts.json" ] || $R "$X31/extract.py" texts --texts "$S/wit_texts.json"
   if has extract; then
+    [ -s "$S/wit_texts.json" ] || $R "$X31/extract.py" texts --texts "$S/wit_texts.json"
     for model in $LLMS; do
       for tf in $TRANSFORMS; do
         for ds in wit coco; do
