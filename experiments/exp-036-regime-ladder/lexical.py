@@ -88,7 +88,9 @@ def regime_gain(d, bs) -> dict:
                     "gain_shuf": A.llm_boot(np.array([gain(f"{llm}/shuf") for llm in A.LLMS])),
                 }
         out[f"{t}/cka"] = {
-            r: gain(r) if r in A.LEX else A.llm_boot(np.array([A.cal(d.row("wit", "gfull", f"{llm}/{r}", t), "cka")
+            r: A.cal(d.row("wit", "gfull", r, t), "cka") - A.cal(d.row("wit", "orig", r, t), "cka")
+            if r in A.LEX
+            else A.llm_boot(np.array([A.cal(d.row("wit", "gfull", f"{llm}/{r}", t), "cka")
                                                                 - A.cal(d.row("wit", "orig", f"{llm}/{r}", t), "cka")
                                                                 for llm in A.LLMS]))  # fmt: skip
             for r in ("tfidf", "glove", "intact", "shuf")
