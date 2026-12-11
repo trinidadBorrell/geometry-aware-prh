@@ -87,24 +87,27 @@ class TextRep:
     n = 10240 a 9B LLM's seeds take 6 GB each). `seeds` may be a generator, so only one seed's raw
     features need to exist at a time."""
 
-    def __init__(self, seeds, dev, k_max: int = max(KS), keep="cpu"):
+    def __init__(self, seeds, dev, k_max: int = max(KS), keep="cpu", idx=None):
+        """idx: precomputed [S, Lt, n, k_max] neighbour lists (then `seeds` serve CKA only)."""
         self.dev = dev
-        idx, self.xc, self.tr, self.nrm = [], [], [], []
+        lists, self.xc, self.tr, self.nrm = [], [], [], []
         for s in seeds:
             ii, xs, ts, ns = [], [], [], []
             for x in s:
                 x = x.to(dev)
-                ii.append(knn_indices(x.float(), k_max, TIE_SEED))
+                if idx is None:
+                    ii.append(knn_indices(x.float(), k_max, TIE_SEED))
                 c = _centred64(x)
                 ts.append(float((c * c).sum()))
                 ns.append(float(_gram_norm(c)))
                 xs.append(c.float().to(keep))
                 del c, x
-            idx.append(torch.stack(ii))
+            if idx is None:
+                lists.append(torch.stack(ii))
             self.xc.append(xs)
             self.tr.append(ts)
             self.nrm.append(ns)
-        self.idx = torch.stack(idx)  # [S, Lt, n, k_max]
+        self.idx = idx.to(dev) if idx is not None else torch.stack(lists)  # [S, Lt, n, k_max]
         self.S, self.L = len(self.xc), len(self.xc[0])
         self.n = self.xc[0][0].shape[0]
 

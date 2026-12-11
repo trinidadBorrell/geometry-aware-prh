@@ -210,8 +210,28 @@ def _dense_unit(x) -> torch.Tensor:
     return F.normalize(x, dim=-1)
 
 
-def score_single(a, store, targets, ds, role, cset, rung, x: torch.Tensor, extra: dict) -> None:
-    rep = SC.TextRep([[x.cuda()]], "cuda")
+def gram_factor(x) -> torch.Tensor:
+    """Z [n, n] float32 with Z Z^T = X X^T (X: rows l2-normalised; float64 Gram and eigh).
+    Linear CKA, its exact null, permutations and jackknife depend on X only through X X^T
+    (centring is H X X^T H; a row subset takes the matching block), so Z stands in for a wide
+    X (d > n, e.g. ngram12 on long captions: d ~ 280k) exactly up to float rounding."""
+    from sklearn.preprocessing import normalize
+
+    xs = normalize(x.astype(np.float64)) if hasattr(x, "toarray") else normalize(np.asarray(x, np.float64))
+    g = xs @ xs.T
+    g = torch.as_tensor(g.toarray() if hasattr(g, "toarray") else g, device="cuda")
+    lam, v = torch.linalg.eigh(g)
+    z = (v * lam.clamp(min=0).sqrt()).float().cpu()
+    del g, v
+    return z
+
+
+def score_single(a, store, targets, ds, role, cset, rung, x: torch.Tensor, extra: dict, z=None) -> None:
+    if z is None:
+        rep = SC.TextRep([[x.cuda()]], "cuda")
+    else:  # neighbours from the features themselves (exact ties kept), CKA from the Gram factor
+        idx = SC.knn_indices(x.cuda(), max(SC.KS), SC.TIE_SEED)[None, None]
+        rep = SC.TextRep([[z]], "cuda", idx=idx)
     p_knn, p_cka = (0, 0) if role == "dev" else (a.p_knn, a.p_cka)
     rows, items = [], {}
     for t in targets:
@@ -242,8 +262,9 @@ def stage_lexical(a, store) -> None:
                 if store.has(ds, a.role, cset, rung):
                     continue
                 t0 = time.time()
+                z = gram_factor(x) if x.shape[1] > x.shape[0] else None
                 score_single(a, store, targets, ds, a.role, cset, rung, _dense_unit(x),
-                             {"dim": int(x.shape[1])})  # fmt: skip
+                             {"dim": int(x.shape[1])}, z)  # fmt: skip
                 log(f"{ds}/{a.role} {cset} {rung}: d = {x.shape[1]}, {time.time() - t0:.0f}s")
         del targets
         gc.collect()
