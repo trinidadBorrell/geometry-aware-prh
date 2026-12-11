@@ -391,7 +391,7 @@ def stage_five(a) -> None:
     def run(rep_name, cond, layers):
         rep = None
         for key, t in targets.items():
-            if (cond, t.short, rep_name) in done or (key != "dinov2g" and cond in ("m2", "m3", "m4")):
+            if (cond, t.short, rep_name) in done or (key != "dinov2g" and cond not in ("m1", "m5")):
                 continue
             rep = SC.TextRep([layers], "cuda") if rep is None else rep
             row = {"cond": cond, "target": t.short, "rep": rep_name, **_cal(SC.score(t, rep, 20, 20))}
