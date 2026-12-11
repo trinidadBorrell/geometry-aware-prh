@@ -33,6 +33,7 @@ dependencies = [
     "pot>=0.9.7.post1",
     "personamanifold",
     "open-clip-torch>=3.3.0",
+    "statsmodels>=0.15.0",
 ]
 
 [project.optional-dependencies]
