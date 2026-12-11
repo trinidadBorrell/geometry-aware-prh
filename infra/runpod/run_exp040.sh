@@ -13,8 +13,11 @@ X="experiments/exp-040-beyond-words/beyond_words.py"
 A="--e1 $RES/exp-036-regime-ladder --exp029 $RES/exp-029-ood-word-vectors --out $RES/exp-040-beyond-words"
 git rev-parse HEAD
 ( set -e
-  uv run --no-sync --with nltk python $X disjoint $A --perms 100
-  uv run --no-sync python $X weighted $A
+  IFS=, read -ra S <<< "${STAGES:-disjoint,weighted,order}"
+  for s in "${S[@]}"; do
+    P=100; [ "$s" = weighted ] && P=200
+    uv run --no-sync --with nltk python $X "$s" $A --perms $P
+  done
 ); echo "job exit status: $?"
 if [ "$GRACE" -ge 0 ]; then
   sleep "$GRACE"

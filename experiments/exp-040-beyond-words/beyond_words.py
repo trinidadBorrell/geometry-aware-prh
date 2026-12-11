@@ -16,6 +16,10 @@ Max over the layer grid minus the mean of its null of the max (100 permutations 
 the candidate sets stay with the captions). LLM features: exp-039's stored intact captions.
 The same scores without the restriction check the pipeline against E1.
 
+`order` (designed after `disjoint`): the same on COCO caption 1 and WIT original captions for the
+ten core LLMs, intact and word-shuffled (E1's shuffles, seeds 0-2; overlaps averaged over seeds),
+so that the order effect can be read where captions share no word.
+
     uv run --no-sync python experiments/exp-040-beyond-words/beyond_words.py weighted --e1 <E1 folder> --out <dir>
     uv run --no-sync --with nltk python experiments/exp-040-beyond-words/beyond_words.py disjoint --e1 .. --exp029 .. --out ..
 """
@@ -196,7 +200,9 @@ def vision_member(idx: torch.Tensor, k: int, n: int) -> torch.Tensor:
 
 @torch.no_grad()
 def restricted_scores(text: dict, vis: list[torch.Tensor], allowed: torch.Tensor, perms: int) -> dict:
-    """text: name -> [L, n, 100] neighbour lists within `allowed`. vis: unit vision layers [n, d]."""
+    """text: name -> [L, n, 100] neighbour lists within `allowed`, or [S, L, n, 100] for S seeds whose
+    overlaps are averaged. vis: unit vision layers [n, d]."""
+    text = {name: (v if v.dim() == 4 else v[None]) for name, v in text.items()}
     n = allowed.shape[0]
     sims = [v @ v.T for v in vis]
 
@@ -211,9 +217,9 @@ def restricted_scores(text: dict, vis: list[torch.Tensor], allowed: torch.Tensor
     def grid(mem, keep=False):
         res = {}
         for name, idx in text.items():
-            g = torch.stack([torch.stack([torch.stack([mem[v][j].gather(1, idx[i, :, :k]).float().mean(1)
-                                                       for v in range(len(vis))]) for i in range(idx.shape[0])])
-                             for j, k in enumerate(KS)])  # fmt: skip
+            g = torch.stack([torch.stack([torch.stack([
+                sum(mem[v][j].gather(1, x[i, :, :k]).float().mean(1) for x in idx) / len(idx)
+                for v in range(len(vis))]) for i in range(idx.shape[1])]) for j, k in enumerate(KS)])  # fmt: skip
             res[name] = g if keep else g.mean(-1)  # [ks, L, Lv(, n)]
         return res
 
@@ -278,9 +284,77 @@ def stage_disjoint(a) -> None:
     np.savez_compressed(a.out / "disjoint_items.npz", **items)
 
 
+def stage_order(a) -> None:
+    import shutil
+
+    import pandas as pd
+
+    from geoprh.word_shuffle import shuffle_texts
+
+    data, scratch = a.e1 / "data", Path("/root/exp040-lists")
+    scratch.mkdir(parents=True, exist_ok=True)
+    sets = {"coco": ("coco", "c1"), "wit": ("wit", "orig")}
+    texts = {k: pd.read_parquet(data / f"captions_{ds}_eval.parquet")[c].tolist() for k, (ds, c) in sets.items()}
+    allowed = {}
+    for k, tx in texts.items():
+        m, stems = disjoint_mask(tx)
+        cnt = m.sum(1)
+        R36.log(f"{k}: candidates with no shared content word: median {np.median(cnt):.0f} of {len(tx) - 1}, "
+                f"min {cnt.min()}; captions without content words: {sum(not s for s in stems)}")  # fmt: skip
+        assert cnt.min() > max(KS)
+        allowed[k] = {"disjoint": torch.from_numpy(m), "all": ~torch.eye(len(tx), dtype=torch.bool)}
+    for repo in R36.CORE_LLMS:  # neighbour lists, one LLM at a time
+        f = scratch / f"{repo.replace('/', '__')}.pt"
+        if f.exists():
+            continue
+        t0 = time.time()
+        model, tok = R36.load_llm(repo)
+        out = {}
+        for k, tx in texts.items():
+            for cond in ("intact", 0, 1, 2):
+                layers = R36.llm_layers(model, tok, tx if cond == "intact" else shuffle_texts(tx, cond), 16000)
+                for c, m in allowed[k].items():
+                    out[k, c, cond] = torch.stack([topk_within(x.cuda(), m.cuda(), max(KS)).short().cpu() for x in layers])
+        torch.save(out, f)
+        del model, tok
+        gc.collect()
+        torch.cuda.empty_cache()
+        for h in (Path("/root/hf-scratch/hub"), Path("/root/hf-scratch")):
+            shutil.rmtree(h / f"models--{repo.replace('/', '--')}", ignore_errors=True)
+        R36.log(f"{repo}: lists, {time.time() - t0:.0f}s")
+    rows, items = [], {}
+    for k, tx in texts.items():
+        idf = RF.wikitext_idf(RF.vocabulary(tx), a.out / f"df_order_{k}.json")
+        f = RF.rung_features(tx, idf, RF.load_vectors(a.exp029))
+        static = {r: R36._dense_unit(f[r]).cuda() for r in ("glove_wt", "wiki300_wt", "web300_wt", "glove_mean", "tfidf_wt")}
+        for c, m in allowed[k].items():
+            lists = {r: torch.stack([topk_within(x, m.cuda(), max(KS)) for x in v[None]]) for r, v in static.items()}
+            for repo in R36.CORE_LLMS:
+                o = torch.load(scratch / f"{repo.replace('/', '__')}.pt")
+                lists[f"{repo}/intact"] = o[k, c, "intact"].long().cuda()
+                lists[f"{repo}/shuf"] = torch.stack([o[k, c, s] for s in (0, 1, 2)]).long().cuda()
+            for key in R36.PREP.VISION:
+                t0 = time.time()
+                t, layers = RF.load_target(data, k, key)
+                vis = [F.normalize(v.float().cuda(), dim=-1) for v in layers]
+                del t
+                res = restricted_scores(lists, vis, m.cuda(), a.perms if c == "disjoint" else 20)
+                for name, e in res.items():
+                    for kk, v in e.items():
+                        items[f"{k}__{c}__{key}__{kk}__{name}"] = v.pop("items")
+                        rows.append({"dataset": k, "condition": c, "target": key, "rep": name, "k": kk, **v})
+                R36.log(f"order {k} {key} {c}: {time.time() - t0:.0f}s")
+                del vis
+                torch.cuda.empty_cache()
+                (a.out / "order.json").write_text(json.dumps(rows))
+            del lists
+            torch.cuda.empty_cache()
+    np.savez_compressed(a.out / "order_items.npz", **items)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=["weighted", "disjoint"])
+    p.add_argument("stage", choices=["weighted", "disjoint", "order"])
     p.add_argument("--e1", type=Path, required=True, help="the E1 (exp-036) run folder")
     p.add_argument("--exp029", type=Path)
     p.add_argument("--activations", type=Path, default=Path("/workspace/activations"))
@@ -290,7 +364,7 @@ def main() -> None:
     a = p.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = False
     a.out.mkdir(parents=True, exist_ok=True)
-    {"weighted": stage_weighted, "disjoint": stage_disjoint}[a.stage](a)
+    {"weighted": stage_weighted, "disjoint": stage_disjoint, "order": stage_order}[a.stage](a)
 
 
 if __name__ == "__main__":
