@@ -223,6 +223,39 @@ def stage_e1(a) -> None:
             torch.cuda.empty_cache()
 
 
+@torch.no_grad()
+def stage_ties(a) -> None:
+    """Protocol section 10: mutual kNN of the count-based rungs under 20 random tie-breaks (the
+    rows use tie_seed = 0). One max-over-vision-layers value per seed; no nulls."""
+    import pandas as pd
+
+    data, out = a.out / "data", {}
+    sets = {ds: pd.read_parquet(data / f"captions_{ds}_eval.parquet") for ds in a.datasets}
+    idf = wikitext_idf(vocabulary(*[df[c].tolist() for df in sets.values() for c in df.columns]),
+                       data / "wikitext103_df.json")  # fmt: skip
+    for ds, caps in sets.items():
+        lists = {}
+        for cset in caps.columns:
+            f = rung_features(caps[cset].tolist(), idf, {})
+            for r in ("counts", "tfidf_wt", "bow"):
+                x = R36._dense_unit(f[r]).cuda()
+                lists[cset, r] = torch.stack([SC.knn_indices(x, max(SC.KS), s).cpu() for s in range(20)])
+                del x
+        for key in R36.PREP.VISION:
+            t, _ = load_target(data, ds, key)
+            for (cset, r), idx in lists.items():
+                v = []
+                for s in range(20):
+                    rep = type("Idx", (), {"idx": idx[s].cuda()[None, None], "n": idx.shape[1], "L": 1, "S": 1})
+                    v.append(SC.knn_items(t, rep).mean(-1)[:, 0].max(-1).values.tolist())
+                out[f"{ds}/{cset}/{key}/{r}"] = v  # [20][k = 10, 100]
+            del t
+            gc.collect()
+            torch.cuda.empty_cache()
+        R36.log(f"ties {ds} done")
+    (a.out / "fixed_ties.json").write_text(json.dumps(out))
+
+
 def t_layers(t, layers):
     t.layers = layers
     return t
@@ -270,7 +303,7 @@ def stage_e2(a) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=["e1", "e2"])
+    p.add_argument("stage", choices=["e1", "e2", "ties"])
     p.add_argument("--out", type=Path, required=True, help="e1: the E1 run folder; e2: a new folder")
     p.add_argument("--exp029", type=Path, required=True)
     p.add_argument("--datasets", type=lambda s: s.split(","), default=["coco", "wit", "docci"])
@@ -282,7 +315,7 @@ def main() -> None:
     a = p.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = False
     a.out.mkdir(parents=True, exist_ok=True)
-    {"e1": stage_e1, "e2": stage_e2}[a.stage](a)
+    {"e1": stage_e1, "e2": stage_e2, "ties": stage_ties}[a.stage](a)
 
 
 if __name__ == "__main__":
