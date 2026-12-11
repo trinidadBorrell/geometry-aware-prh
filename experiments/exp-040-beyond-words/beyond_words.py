@@ -318,7 +318,7 @@ def stage_order(a) -> None:
         out = {}
         for k, tx in texts.items():
             for cond in ("intact", 0, 1, 2):
-                layers = R36.llm_layers(model, tok, tx if cond == "intact" else shuffle_texts(tx, cond), 16000)
+                layers = R36.llm_layers(model, tok, tx if cond == "intact" else shuffle_texts(tx, cond), 3000)
                 for c, m in allowed[k].items():
                     out[k, c, cond] = torch.stack([topk_within(x.cuda(), m.cuda(), max(KS)).short().cpu() for x in layers])
         torch.save(out, f)
