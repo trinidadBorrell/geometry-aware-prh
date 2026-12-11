@@ -464,9 +464,70 @@ def stage_weights(a) -> None:
         R36.log(f"weights: {ds} {c}, {len(rungs)} rungs")
 
 
+def stage_triangle(a) -> None:
+    """Where agreement is lost on COCO (n = 5000): two LLMs on one caption, two vision models on one
+    image, one LLM on two people's captions of one image, two LLMs on two captions. Mutual kNN, the
+    max over layer pairs (one LLM, two captions: the same layer), minus k / (n - 1)."""
+    import itertools
+
+    E39 = R36._module("exp039", R36.ROOT / "exp-039-coco-five-captions" / "extract.py")
+    data = a.e1 / "data"
+    _, caps = E39.captions(a.ann, a.e1.parent / "exp-034-coco-replication" / "d2.parquet")
+    n = len(caps)
+
+    def lists(layers):
+        return torch.stack([SC.knn_indices(x.float().cuda(), 100, SC.TIE_SEED).short().cpu() for x in layers])
+
+    def overlap(u, v, same_layer=False):
+        """u [L1, n, 100], v [L2, n, 100] -> per k, the grid [L1, L2] (or its diagonal) minus chance."""
+        u, v = u.long().cuda(), v.long().cuda()
+        out = []
+        for k in KS:
+            g = []
+            for i in range(len(u)):
+                m = vision_member(u[i], k, n)
+                js = [i] if same_layer else range(len(v))
+                g.append([m.gather(1, v[j][:, :k]).float().mean().item() - k / (n - 1) for j in js])
+            out.append(g)
+        return out
+
+    f_out = a.out / "triangle.jsonl"
+    f_out.unlink(missing_ok=True)
+
+    def put(kind, x, y, g, **kw):
+        with f_out.open("a") as fh:
+            fh.write(json.dumps({"kind": kind, "a": x, "b": y, "knn10": max(map(max, g[0])), "knn100": max(map(max, g[1])), **kw}) + "\n")
+
+    vis = {key: lists(RF.load_target(data, "coco", key)[1]) for key in R36.PREP.VISION}
+    for x, y in itertools.combinations(vis, 2):
+        put("image-image", x, y, overlap(vis[x], vis[y]))
+    vec = RF.load_vectors(a.exp029)
+    idf = RF.wikitext_idf(RF.vocabulary([c for cs in caps for c in cs]), a.out / "df_five.json")
+    f = [RF.rung_features([cs[j] for cs in caps], idf, vec) for j in range(5)]
+    for r in ("counts", "tfidf_wt", "glove_wt", "wiki300_wt", "web300_wt"):
+        ls = [lists([R36._dense_unit(q[r])]) for q in f]
+        for i, j in itertools.combinations(range(5), 2):
+            put("two captions, one reader", r, r, overlap(ls[i], ls[j], True), captions=[i, j])
+    first, second = {}, {}
+    for repo in R36.CORE_LLMS:
+        t0 = time.time()
+        d = a.activations / repo.replace("/", "__") / "coco_eval_5captions"
+        ls = [lists(torch.load(d / f"features_c{j}.pt", map_location="cpu").unbind(1)) for j in range(5)]
+        first[repo], second[repo] = ls[0], ls[1]
+        for i, j in itertools.combinations(range(5), 2):
+            put("two captions, one reader", repo, repo, overlap(ls[i], ls[j], True), captions=[i, j])
+        for key, v in vis.items():
+            put("image-caption", repo, key, overlap(ls[0], v))
+        R36.log(f"triangle: {repo}, {time.time() - t0:.0f}s")
+    for x, y in itertools.combinations(R36.CORE_LLMS, 2):
+        put("one caption, two LLMs", x, y, overlap(first[x], first[y]))
+        put("two captions, two LLMs", x, y, overlap(first[x], second[y]))
+    R36.log("triangle: done")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=["weighted", "disjoint", "order", "five", "weights"])
+    p.add_argument("stage", choices=["weighted", "disjoint", "order", "five", "weights", "triangle"])
     p.add_argument("--e1", type=Path, required=True, help="the E1 (exp-036) run folder")
     p.add_argument("--exp029", type=Path)
     p.add_argument("--activations", type=Path, default=Path("/workspace/activations"))
@@ -477,7 +538,7 @@ def main() -> None:
     a = p.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = False
     a.out.mkdir(parents=True, exist_ok=True)
-    {"weighted": stage_weighted, "disjoint": stage_disjoint, "order": stage_order, "five": stage_five, "weights": stage_weights}[a.stage](a)
+    {"weighted": stage_weighted, "disjoint": stage_disjoint, "order": stage_order, "five": stage_five, "weights": stage_weights, "triangle": stage_triangle}[a.stage](a)
 
 
 if __name__ == "__main__":
