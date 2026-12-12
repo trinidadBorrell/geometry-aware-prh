@@ -159,6 +159,24 @@ The **penalty** compares N items with P2 items in exactly the same bins and aver
 3. **Attribute and relation replacements:** LLM penalties are mixed (3 of 8 cells significant), and the lexical placebo shows a similar size (+0.007 to +0.013), so nothing beyond the lexical change is shown there.
 4. **The full swap set is weaker** (2 of 4 cells), because a quarter of its negatives also change inflections.
 
+### Follow-up: fixed lexical ladder, P1-P2 text alignment, shuffle DiD (`clarify.py`, 2026-12-12, local, saved features)
+
+- **Ladder** without anything fitted on the captions (exp-036 `run_fixed` formulas): raw word counts, GloVe weighted by count x WikiText-103 IDF, count-weighted GloVe; then all 5 LLMs at exp-033's cells. LLM values reproduce `bootstrap.jsonl` to 0.0004. Tables: `results/exp-033-meaning-reorder/clarify.md`.
+- **swap_exact is not word-identical.** It matched content words after sklearn's stopword list, which includes "not", "is" and "next". 95 of 568 negatives differ in words (15 add "not"), 166 more only in case or punctuation, and 307 have exactly P1's whitespace tokens.
+- **Text-text, swap_exact, mutual 10-NN:**
+  - Each LLM's P1 vs its own P2: 0.35-0.44.
+  - Each LLM's P1 vs its own N: 0.59-0.64.
+  - P1 across two LLMs: 0.58-0.69.
+  - So a paraphrase moves an LLM's caption neighbourhoods more than switching to another LLM family, and more than the false negative does.
+  - GloVe-wt keeps more under paraphrase (0.65) than any LLM.
+- **DiD** = (A(P1) - A(N)) - (A(S(P1)) - A(S(N))):
+  - S(N) was never extracted. On the 307 exact-token items, S(P1) is a valid draw of S(N), so DiD = A(P1) - A(N) there.
+  - Mutual 10-NN: -0.005 to +0.011, none significant.
+  - CKA: +0.004 to +0.010, 6 of 10 cells significant.
+  - Random 307-image subsets of swap_exact give P1 - N +0.006 to +0.019, so the exact items carry a smaller contrast, not only a smaller n.
+  - Bag-of-words rungs: DiD = 0 by construction.
+  - The other sets need S(N) LLM features (one GPU pass).
+
 ## Dataset check: SugarCrepe++ (2026-11-29, text only, local)
 
 **Data** ([HF `Aman-J/SugarCrepe_pp`](https://huggingface.co/datasets/Aman-J/SugarCrepe_pp), CC BY 4.0; copy in `data/external/sugarcrepe_pp/`, gitignored): COCO val2017 images; P1 the original COCO caption, P2 a paraphrase (Mistral-7B-Instruct, corrected by two experts), N SugarCrepe's hard negative.
