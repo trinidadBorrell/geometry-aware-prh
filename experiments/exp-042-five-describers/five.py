@@ -466,11 +466,118 @@ def stage_run(a) -> None:
     log(t0, "done")
 
 
+# ---------------------------------------------------------------- report (local)
+
+
+def _f(c: dict) -> str:
+    return CL.fmt_ci(c)
+
+
+def stage_report(a) -> None:
+    res = json.loads((a.out / "five.json").read_text())
+    nm = {**NAMES, **{r: NAMES[r] for r in NAMES}}
+    caps = [f"c{j + 1}" for j in range(N_CAP)]
+    L = ["# exp-042: five COCO describers vs exp-033's paraphrase", "",
+         "Saved features only. Calibrated scores (mutual 10-NN minus k/(n-1); linear CKA minus its exact null). "
+         "Contrasts: estimate [estimate +/- 1.96 paired-bootstrap SE, 1000 resamples over images]; * = interval excludes 0.", ""]  # fmt: skip
+    L += ["## Checks", "", "```", json.dumps(res["checks"], indent=1), "```", ""]
+    # ---- A vision
+    for t in VIS:
+        for m in MEASURES:
+            rows = [r for r in res["A_vision"] if r["target"] == t and r["measure"] == m]
+            if not rows:
+                continue
+            L += [f"## A. COCO-5k, each caption set vs {VIS[t]}, {'mutual 10-NN' if m == 'k10' else 'linear CKA'} (n = {rows[0]['n']})", "",
+                  "| representation | cell (text, ViT) | " + " | ".join(f"A({c})" for c in caps) + " | mean | max - min | pairs with CI excl. 0 | largest pair |",
+                  "|---|---|" + "---|" * (N_CAP + 4)]  # fmt: skip
+            for r in rows:
+                v = r["value"]
+                pairs = {k: r[k] for k in r if k.count("-") == 1 and k.startswith("c")}
+                sig = sum(1 for c in pairs.values() if c["ci"][0] > 0 or c["ci"][1] < 0)
+                big = max(pairs, key=lambda k: abs(pairs[k]["est"]))
+                L.append(f"| {nm[r['rung']]} | {r['text_layer']}, {r['vit_layer']} | " + " | ".join(f"{v[c]:.3f}" for c in caps)
+                         + f" | {r['mean']:.3f} | {max(v.values()) - min(v.values()):.3f} | {sig}/10 | {big} {_f(pairs[big])} |")  # fmt: skip
+            L.append("")
+    # ---- A text-text
+    T = res["A_text"]
+    reps = [r for r in NAMES if any(x["a"] == r for x in T)]
+    for m in MEASURES:
+        L += [f"## A. Text-text on COCO-5k, {'mutual 10-NN' if m == 'k10' else 'linear CKA'} (no ViT)", "",
+              "Same caption, two representations: mean over the five captions of c_i(a)~c_i(b). Two describers: mean over "
+              "the 20 ordered pairs i != j of c_i(a)~c_j(b) (diagonal: one representation, the 10 pairs). "
+              "Upper triangle: same caption; lower triangle and diagonal (bold): two describers.", "",
+              "| a \\ b | " + " | ".join(nm[r] for r in reps) + " |", "|---" * (len(reps) + 1) + "|"]  # fmt: skip
+
+        def cell(ra, rb, same, m=m):
+            v = [
+                x[m]
+                for x in T
+                if {x["a"], x["b"]} == {ra, rb}
+                and (x["a"] != x["b"] or ra == rb)
+                and ((x["i"] == x["j"]) == same)
+            ]
+            return float(np.mean(v)) if v else float("nan")
+
+        for i, ra in enumerate(reps):
+            cells = []
+            for j, rb in enumerate(reps):
+                cells.append(
+                    f"{cell(ra, rb, j > i):.3f}" if j != i else f"**{cell(ra, rb, False):.3f}**"
+                )
+            L.append(f"| {nm[ra]} | " + " | ".join(cells) + " |")
+        L.append("")
+        llm = [r for r in reps if r in CORE]
+        same = [cell(x, y, True) for x, y in itertools.combinations(llm, 2)]
+        cross = [cell(x, y, False) for x, y in itertools.combinations(llm, 2)]
+        own = [cell(x, x, False) for x in llm]
+        L += [] if len(llm) < 2 else [f"LLMs ({len(llm)}): same caption across LLMs {np.mean(same):.3f} [{min(same):.3f}, {max(same):.3f}]; "
+              f"two describers, one LLM {np.mean(own):.3f} [{min(own):.3f}, {max(own):.3f}]; "
+              f"two describers, two LLMs {np.mean(cross):.3f} [{min(cross):.3f}, {max(cross):.3f}].", ""]  # fmt: skip
+    # ---- B
+    for s in SETS:
+        for m in MEASURES:
+            rows = [r for r in res["B_vision"] if r["set"] == s and r["measure"] == m]
+            if not rows:
+                continue
+            L += [f"## B. {s} (n = {rows[0]['n']}), {'mutual 10-NN' if m == 'k10' else 'linear CKA'}: P2 against other human captions", "",
+                  "C = the COCO caption SugarCrepe's P1 was made from; O = mean of the image's other four COCO captions.", "",
+                  "| representation | ViT | A(P1) | A(P2) | A(C) | A(O) | O1..O4 | P1 - P2 | C - O | P2 - O | P1 - C |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
+            for r in rows:
+                v = r["value"]
+                L.append(f"| {nm[r['rung']]} | {r['target']} | {v['P1']:.3f} | {v['P2']:.3f} | {v['C']:.3f} | {v['O']:.3f} | "
+                         + " ".join(f"{v[f'O{o}']:.3f}" for o in range(1, 5))
+                         + f" | {_f(r['P1-P2'])} | {_f(r['C-O'])} | {_f(r['P2-O'])} | {_f(r['P1-C'])} |")  # fmt: skip
+            L.append("")
+        tt = [r for r in res["B_text"] if r["set"] == s]
+        if tt:
+            for m in MEASURES:
+                L += [f"### B. {s}, text-text inside one representation, {'mutual 10-NN' if m == 'k10' else 'linear CKA'}", "",
+                      "| representation | P1~C | P1~P2 | P2~C | C~O | P1~O | P2~O | O~O |", "|---|---|---|---|---|---|---|---|"]  # fmt: skip
+                for r in tt:
+                    L.append(
+                        f"| {nm[r['rung']]} | "
+                        + " | ".join(
+                            f"{r[k][m]:.3f}"
+                            for k in ("P1~C", "P1~P2", "P2~C", "C~O", "P1~O", "P2~O", "O~O")
+                        )
+                        + " |"
+                    )
+                L.append("")
+    chk = [r["check_vs_clarify"] for r in res["B_vision"]]
+    L += [
+        f"B check: A(P1), A(P2) vs clarify.json, largest |difference| {max(chk):.5f} over {len(chk)} cells.",
+        "",
+    ]
+    (a.out / "five.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    print(f"wrote {a.out / 'five.md'}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=["lex", "run"])
-    p.add_argument("--d2", type=Path, required=True)
-    p.add_argument("--exp033", type=Path, required=True)
+    p.add_argument("stage", choices=["lex", "run", "report"])
+    p.add_argument("--d2", type=Path)
+    p.add_argument("--exp033", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--act", type=Path, default=Path("/workspace/activations"))
     p.add_argument("--vision-index", type=Path)
@@ -480,7 +587,7 @@ def main() -> None:
     )
     p.add_argument("--llms", default="")
     a = p.parse_args()
-    stage_lex(a) if a.stage == "lex" else stage_run(a)
+    {"lex": stage_lex, "run": stage_run, "report": stage_report}[a.stage](a)
 
 
 if __name__ == "__main__":
