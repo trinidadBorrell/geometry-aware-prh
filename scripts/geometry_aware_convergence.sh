@@ -97,32 +97,58 @@ align() {  # align X_FILE Y_FILE OUT_DIR [extra measure_alignment args]
 # subsets of the same sizes as the reference. Per subset: mutual kNN over all k, the within-class null, the
 # within-class (item) curve over k = 1..m-1, and the class-centroid curve over k = 1..C-1.
 # Selected cells (vision layer, language layer) are the modal choices of the uncertainty run.
-OUT_COMP=${OUT_COMP:-/workspace/results/emily/mutual_knn_all_k_class_size_composition}
-POOL_CLASSES=${POOL_CLASSES:-128}
-FIXED_N=${FIXED_N:-1024}
-FIXED_M=${FIXED_M:-32}
-COMP_CLASS_COUNTS=${COMP_CLASS_COUNTS:-8,16,32,64,128}
-REPLICATES=${REPLICATES:-10}
-COMP_PERMS=${COMP_PERMS:-5}
+# OUT_COMP=${OUT_COMP:-/workspace/results/emily/mutual_knn_all_k_class_size_composition}
+# POOL_CLASSES=${POOL_CLASSES:-128}
+# FIXED_N=${FIXED_N:-1024}
+# FIXED_M=${FIXED_M:-32}
+# COMP_CLASS_COUNTS=${COMP_CLASS_COUNTS:-8,16,32,64,128}
+# REPLICATES=${REPLICATES:-10}
+# COMP_PERMS=${COMP_PERMS:-5}
+# SEED=${SEED:-0}
+#
+# for setting in "$LLAMA3B_PATH_BIG|$VITBASE_PATH_BIG|open_llama_3b|dinov2_base|9,23" \
+#                "$LLAMA3B_PATH_BIG|$VITLARGE_PATH_BIG|open_llama_3b|dinov2_large|19,23" \
+#                "$LLAMA7B_PATH_BIG|$VITBASE_PATH_BIG|open_llama_7b|dinov2_base|9,27" \
+#                "$LLAMA7B_PATH_BIG|$VITLARGE_PATH_BIG|open_llama_7b|dinov2_large|19,27"; do
+#     IFS='|' read -r x y nx ny cell <<< "$setting"
+#     python class_size_composition.py \
+#         --input_file_x "$x" --input_file_y "$y" --name_x "$nx" --name_y "$ny" \
+#         --cell "$cell" \
+#         --pool-classes "$POOL_CLASSES" \
+#         --fixed-n "$FIXED_N" \
+#         --fixed-m "$FIXED_M" \
+#         --class-counts "$COMP_CLASS_COUNTS" \
+#         --replicates "$REPLICATES" \
+#         --num-permutations "$COMP_PERMS" \
+#         --seed "$SEED" \
+#         --output_dir "$OUT_COMP"
+# done
+
+# ---- fig06 intervals: paired resampling of all 140 model pairs ----
+# The same item subsets are used in every pair, so per-family size changes get paired intervals. Per subset: raw
+# overlap and the within-class null (vision-side k-means, C = 16, refitted on the subset) at the selected cell of the
+# layer-control run (held fixed) and the last layer. POOL=shard_0000 draws N = 1024 subsets from the 10k shard and
+# needs that shard for all 24 models; POOL=wit_1024 draws half-samples of the 1024 items of the 140-pair run.
+OUT_FSU=${OUT_FSU:-/workspace/results/emily/mutual_knn_all_k_family_size_uncertainty}
+LAYER_CONTROL_DIR=${LAYER_CONTROL_DIR:-/workspace/results/emily/mutual_knn_all_k_layer_control}
+POOL=${POOL:-shard_0000}
+N_SUBSAMPLES=${N_SUBSAMPLES:-100}
+FSU_PERMS=${FSU_PERMS:-10}
 SEED=${SEED:-0}
 
-for setting in "$LLAMA3B_PATH_BIG|$VITBASE_PATH_BIG|open_llama_3b|dinov2_base|9,23" \
-               "$LLAMA3B_PATH_BIG|$VITLARGE_PATH_BIG|open_llama_3b|dinov2_large|19,23" \
-               "$LLAMA7B_PATH_BIG|$VITBASE_PATH_BIG|open_llama_7b|dinov2_base|9,27" \
-               "$LLAMA7B_PATH_BIG|$VITLARGE_PATH_BIG|open_llama_7b|dinov2_large|19,27"; do
-    IFS='|' read -r x y nx ny cell <<< "$setting"
-    python class_size_composition.py \
-        --input_file_x "$x" --input_file_y "$y" --name_x "$nx" --name_y "$ny" \
-        --cell "$cell" \
-        --pool-classes "$POOL_CLASSES" \
-        --fixed-n "$FIXED_N" \
-        --fixed-m "$FIXED_M" \
-        --class-counts "$COMP_CLASS_COUNTS" \
-        --replicates "$REPLICATES" \
-        --num-permutations "$COMP_PERMS" \
+fsu() {
+    python family_size_uncertainty.py \
+        --layer-control-dir "$LAYER_CONTROL_DIR" \
+        --pool "$POOL" \
+        --subsample-size 1024 \
+        --n-subsamples "$N_SUBSAMPLES" \
+        --num-classes 16 \
+        --label-sources y \
+        --num-permutations "$FSU_PERMS" \
         --seed "$SEED" \
-        --output_dir "$OUT_COMP"
-done
+        --output_dir "$OUT_FSU" "$@"
+}
+fsu --check && fsu
 
 
 # sweep() {  # sweep METRIC FLAG VALUE...  (baseline + null-calibrated, both datasets)
