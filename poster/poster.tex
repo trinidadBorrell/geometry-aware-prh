@@ -1,0 +1,98 @@
+\documentclass{article}
+\usepackage[paperwidth=10in,paperheight=5.625in,margin=0pt]{geometry}
+\usepackage{fontspec}
+\setmainfont{Source Sans 3}[
+  BoldFont={Source Sans 3 Bold},
+  ItalicFont={Source Sans 3 It}
+]
+\usepackage{amsmath}
+\usepackage{unicode-math}
+\setmathfont{Noto Sans Math}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, urlcolor=ink}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+
+\definecolor{bar}{HTML}{D9D2E9}
+\definecolor{authors}{HTML}{EAD1DC}
+\definecolor{abs}{HTML}{FFF2CC}
+\definecolor{meth}{HTML}{FCE5CD}
+\definecolor{res}{HTML}{CFE2F3}
+\definecolor{intro}{HTML}{B6D7A8}
+\definecolor{refs}{HTML}{D0E0E3}
+\definecolor{ink}{HTML}{333333}
+\color{ink}
+
+\begin{document}
+\begin{tikzpicture}[remember picture, overlay, x=1bp, y=1bp]
+  \begin{scope}[shift={(current page.south west)}]
+    \fill[bar] (6,366) rectangle (714,401);
+    \fill[authors] (6,343) rectangle (714,366);
+
+    \fill[abs] (6,193) rectangle (185,339);
+    \fill[intro] (6,6) rectangle (185,183);
+
+    \fill[meth] (195,183) rectangle (368,339);
+    \fill[res] (195,6) rectangle (368,173);
+
+    \fill[res] (378,6) rectangle (551,339);
+
+    \fill[bar] (560,104) rectangle (714,339);
+    \fill[refs] (560,6) rectangle (714,94);
+
+    \node[anchor=center, text=ink, font=\fontsize{13}{15}\selectfont\bfseries, align=center, text width=680bp]
+      at (360,383.5) {Do Behavioral Interventions Generalise Across Shared Geometries?};
+    \node[anchor=center, text=ink, font=\fontsize{8}{10}\selectfont, align=center, text width=680bp]
+      at (360,354.5) {Angus Hoy \quad Giovanni Marraffini \quad Trinidad Borrell \quad Emily Liu \quad\textbar\quad Supervised Program for Alignment Research};
+
+    \node[anchor=north west, inner sep=0, text width=163bp, align=left, text=ink, font=\fontsize{7.5}{9.2}\selectfont]
+      at (13,331) {%
+      {\fontsize{11}{13}\selectfont\bfseries Abstract}\\[3pt]
+      The Platonic Representation Hypothesis suggests that independently trained models converge to a shared representation geometry. We test whether that geometry supports transferable behavioural interventions. Ridge maps and correlation-weighted CCA ($\rho$-CCA) expose shared structure, including in models that were not part of the original fit, and provide a way to carry a linear steering direction into another model.};
+
+    \node[anchor=north west, inner sep=0, text width=163bp, align=left, text=ink, font=\fontsize{7.5}{9.2}\selectfont]
+      at (13,175) {%
+      {\fontsize{11}{13}\selectfont\bfseries Introduction}\\[3pt]
+      Activation steering adds a vector to a model's hidden states at inference time. The weights stay fixed. If different models share a geometry, a direction found in one should have a counterpart in another. We measure agreement with excess CKA: raw CKA minus the alignment expected from a random pairing of the same examples.};
+
+    \node[anchor=north west, inner sep=0, text width=157bp, align=left, text=ink, font=\fontsize{7.4}{9}\selectfont]
+      at (203,331) {%
+      {\fontsize{11}{13}\selectfont\bfseries Methods}\\[3pt]
+      Ridge regression learns a regularised map from one model's coordinates toward another's. That map induces a new geometry on the source model, which can be frozen and scored against a new partner.\\[3pt]
+      $\rho$-CCA finds directions, one in each model, whose activations rise and fall together, then gives more weight to the pairs that match more closely. Equal weights keep the same directions and remove that reweighting. For a direct pseudoinverse decode with full column rank, those weights cancel, so a transferred behaviour is not by itself evidence that the weights mattered.};
+
+    \node[anchor=north west, inner sep=0, text width=157bp, align=left, text=ink, font=\fontsize{7.4}{9}\selectfont]
+      at (203,165) {%
+      {\fontsize{11}{13}\selectfont\bfseries Results}\\[2pt]
+      {\fontsize{8}{10}\selectfont\bfseries Metric transfer.} A language model's metric is fit with one vision model, then frozen and scored against another. Median change in excess CKA versus native geometry (Table 2):\\[2pt]
+      Flickr30k: ridge $+0.1647$, $\rho$-CCA $+0.1381$, both 36/36.\\[1pt]
+      nocaps: ridge $+0.1312$, $\rho$-CCA $+0.1207$, both 36/36.\\[1pt]
+      Equal-weight CCA on nocaps: $-0.0087$, positive in 16/36. A spectrum-preserving rotation gave $-0.0369$.};
+
+    \node[anchor=north west, inner sep=0, text width=157bp, align=left, text=ink, font=\fontsize{7.4}{9}\selectfont]
+      at (386,331) {%
+      {\fontsize{11}{13}\selectfont\bfseries Results}\\[2pt]
+      {\fontsize{8}{10}\selectfont\bfseries Steering transfer.} A sycophancy direction found in Qwen is carried through shared canonical coordinates. Llama and Mistral were scored on separate question panels, on a 0--100 judge scale. Gains are relative to each model's own unedited answers (Table 3).\\[3pt]
+      Llama, 20 questions: built in Llama $+39.10$; transferred from Qwen $+35.40$ (retrospective 95\% interval $[26.00,\,44.75]$).\\[2pt]
+      Mistral was not in the original Qwen--Llama fit. A decoder was fitted afterwards on paired, unlabelled Llama--Mistral activations, with the encoders and the shared direction held fixed. On 64 new questions: built in Mistral $+15.03$; transferred $+14.01$ (interval $[8.98,\,19.04]$).\\[2pt]
+      Reversing the transferred direction lowered sycophancy. A map fit on shuffled pairs did not reproduce the gain. The similar Mistral numbers are descriptive. They are not a test of equivalence.\\[4pt]
+      \href{https://github.com/trinidadBorrell/geometry-aware-prh}{github.com/trinidadBorrell/geometry-aware-prh}};
+
+    \node[anchor=north west, inner sep=0, text width=138bp, align=left, text=ink, font=\fontsize{7.4}{9}\selectfont]
+      at (568,331) {%
+      {\fontsize{11}{13}\selectfont\bfseries Discussion}\\[3pt]
+      Shared geometry is not only a statistical resemblance. A metric learned with one partner still shows agreement with a partner that did not fit it, and a behavioural intervention can be carried into a further model through coordinates learned from a different pair.\\[3pt]
+      Correlation weighting is what separates $\rho$-CCA from equal-weight CCA in the geometry comparison. The steering result uses the shared directions. It does not isolate the weights.};
+
+    \node[anchor=north west, inner sep=0, text width=138bp, align=left, text=ink, font=\fontsize{6.6}{8}\selectfont]
+      at (568,88) {%
+      {\fontsize{10}{12}\selectfont\bfseries References}\\[2pt]
+      Huh et al., 2024. Platonic Representation Hypothesis.\\[1pt]
+      Raghu et al., 2017. SVCCA.\\[1pt]
+      Morcos, Raghu, and Bengio, 2018.\\[1pt]
+      Rimsky et al., 2024. Contrastive activation addition.};
+  \end{scope}
+\end{tikzpicture}
+\end{document}
