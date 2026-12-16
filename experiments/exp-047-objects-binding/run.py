@@ -10,6 +10,7 @@ B. COCO-5k, each of the five caption sets: calibrated alignment, and per-image o
 C. COCO-5k caption 1 with word classes kept or removed: calibrated alignment at its own best layer pair.
 
 LLM layers: every hidden state, mean over tokens, one clamp value per LLM (q = 0.95 over caption 1), l2.
+With --paraphrases <dir of an earlier run>: A only, for P1, N and the dataset's paraphrase P2, with that run's clamp values.
 Writes <out>/<rep>.npz and <out>/<rep>.json; skips a representation whose files exist.
 
     uv run python experiments/exp-047-objects-binding/run.py --reps lexical,Qwen/Qwen2.5-7B --texts <texts.json.gz> \\
@@ -121,7 +122,7 @@ class Data:
             self.pool, self.pool_text = self.pool[: len(keep)], self.pool_text[: len(keep)]
             self.items = [x for x in self.items if x["image"] < len(keep)]
             self.five, self.masks = [c[:limit] for c in self.five], {k: v[:limit] for k, v in self.masks.items()}
-        self.uniq = sorted({t for t in self.pool_text} | {x[k] for x in self.items for k in ("P1", "N", "D") if x[k]})
+        self.uniq = sorted({t for t in self.pool_text} | {x[k] for x in self.items for k in ("P1", "N", "D", "P2") if x.get(k)})
         self.row = {t: i for i, t in enumerate(self.uniq)}
         self.own = torch.tensor([x["image"] for x in self.items])
 
@@ -144,14 +145,14 @@ def vision(e1: Path, n: int, files: list[str]) -> dict:
 
 
 class LLM:
-    def __init__(self, repo: str, c1: list[str], tokens: int):
+    def __init__(self, repo: str, c1: list[str], tokens: int, clamp: float | None = None):
         import run as R36
 
         self.R26 = R36._module("exp026_run", ROOT / "exp-026-word-masking" / "run.py")
         self.P2 = R36._module("exp022_phase2", ROOT / "exp-022-lexical-validation" / "phase2.py")
         self.repo, self.tokens = repo, tokens
         self.model, self.tok = R36.load_llm(repo)
-        self.clamp = float(self.R26.clamp_value(self._raw(c1), DEV))
+        self.clamp = clamp or float(self.R26.clamp_value(self._raw(c1), DEV))
 
     def _raw(self, texts):
         ids = self.P2.tokenise(self.tok, [t if t.strip() else "." for t in texts], True)
@@ -205,12 +206,12 @@ class Lexical:
 
 
 @torch.no_grad()
-def study_a(d: Data, feats: list, five: list, vis: dict) -> tuple[dict, dict]:
+def study_a(d: Data, feats: list, five: list | None, vis: dict) -> tuple[dict, dict]:
     """feats: layers of d.uniq; five: [5][layers] for the pool images. Returns arrays [items] and the layer pairs."""
     own, arr, cells = d.own.to(DEV), {}, {}
     ref, n = torch.tensor([d.row[t] for t in d.pool_text]), len(d.pool)
     me, kmax = torch.arange(n, device=DEV), max(KS)
-    rows = {c: torch.tensor([d.row[x[c]] if x[c] else 0 for x in d.items]) for c in ("P1", "N", "D")}
+    rows = {c: torch.tensor([d.row[x[c]] if x[c] else 0 for x in d.items]) for c in (("P1", "N", "D") if five else ("P1", "N", "P2"))}
     none = torch.tensor([not x["D"] for x in d.items])
     other = torch.tensor([x["O"] for x in d.items])
     base = [pool_knn(x[ref].to(DEV), x[ref].to(DEV), me, kmax) for x in feats]
@@ -224,7 +225,7 @@ def study_a(d: Data, feats: list, five: list, vis: dict) -> tuple[dict, dict]:
             X, kvj = feats[i], kv[j][own, :k]
             P = X[ref].to(DEV)
             q = {c: X[r].to(DEV) for c, r in rows.items()}
-            q |= {f"O{o}": torch.stack([five[c][i][m] for c, m in zip(other[:, o].tolist(), d.own.tolist(), strict=True)]).to(DEV) for o in range(4)}
+            q |= {} if five is None else {f"O{o}": torch.stack([five[c][i][m] for c, m in zip(other[:, o].tolist(), d.own.tolist(), strict=True)]).to(DEV) for o in range(4)}
             for c, x in q.items():
                 s = overlap(pool_knn(x, P, own, k), kvj)
                 p = profile_score(x, P, V[j], own) if k == K else None
@@ -246,7 +247,7 @@ def study_a(d: Data, feats: list, five: list, vis: dict) -> tuple[dict, dict]:
                         continue
                     z, e = V[j][own[t.to(DEV)]], torch.arange(len(t), device=DEV)
                     kz = pool_knn(z, z, e, K)
-                    for c in ("P1", "N"):
+                    for c in set(rows) - {"D"}:
                         x = X[rows[c][t]].to(DEV)
                         arr[f"set/{key}/{cat}/{c}"] = overlap(pool_knn(x, x, e, K), kz).cpu().numpy()
     return arr, cells
@@ -262,6 +263,18 @@ def study_c(layers: list, vis_members: dict, perms: list, few: list) -> tuple[di
         if few and key == "dinov2g":
             out[f"{key}/k100"] = calibrated(idx, m[100], few, 100)[0]
     return out, items, grids
+
+
+def run_paraphrases(reps: str, a, d: Data, vis: dict) -> None:
+    old = lambda r: json.loads((a.paraphrases / f"{r.replace('/', '__')}.json").read_text())  # noqa: E731
+    enc = Lexical(d.uniq, a.exp029, a.vectors, a.out) if reps == "lexical" else LLM(reps, [], a.tokens, old(reps)["clamp"])
+    for r, layers in enc(d.uniq).items():
+        arr, cells = study_a(d, layers, None, vis)
+        z = np.load(a.paraphrases / f"{r.replace('/', '__')}.npz")
+        off = max(float(np.abs(arr[f"A/{v}/k10/{c}"].mean() - z[f"A/{v}/k10/{c}"].astype(float).mean())) for v in vis for c in ("P1", "N"))
+        log(f"{r}: largest change of a P1 or N mean against the earlier run {off:.5f}")
+        np.savez_compressed(a.out / f"{r.replace('/', '__')}.npz", **arr)
+        (a.out / f"{r.replace('/', '__')}.json").write_text(json.dumps({"rep": r, "A": cells, "off": off}))
 
 
 def run(reps: str, a, d: Data, vis: dict, members: dict, perms: list) -> None:
@@ -310,6 +323,7 @@ def main() -> None:
     for x in ("texts", "e1", "exp029", "vectors", "out"):
         p.add_argument(f"--{x}", type=Path, required=True)
     p.add_argument("--tokens", type=int, default=5000)
+    p.add_argument("--paraphrases", type=Path, default=None)
     p.add_argument("--perms", type=int, default=200)
     p.add_argument("--limit", type=int, default=None)
     a = p.parse_args()
@@ -319,7 +333,7 @@ def main() -> None:
     n = len(d.five[0])
     vis = vision(a.e1, n, d.files)
     members = {}
-    for key, layers in vis.items():
+    for key, layers in vis.items() if not a.paraphrases else ():
         idx = lists(layers, max(KS))
         members[key] = {k: member(idx, k) for k in (KS if key == "dinov2g" else (K,))}
     gen = torch.Generator().manual_seed(0)
@@ -330,7 +344,7 @@ def main() -> None:
         if all(f.exists() for f in done):
             log(f"{r}: already there")
             continue
-        run(r, a, d, vis, members, perms)
+        run_paraphrases(r, a, d, vis) if a.paraphrases else run(r, a, d, vis, members, perms)
         gc.collect()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()

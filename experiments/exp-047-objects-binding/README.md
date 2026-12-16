@@ -1,6 +1,6 @@
 # exp-047: objects, attributes, relations and binding
 
-**Status:** approved and started 2026-12-16 · **Owner:** oddharak · **Outputs:** `/workspace/results/oddharak/exp-047-objects-binding/`, local copy in `results/exp-047-objects-binding/`
+**Status:** done 2026-12-16 · **Owner:** oddharak · **Outputs:** `/workspace/results/oddharak/exp-047-objects-binding/`, local copy in `results/exp-047-objects-binding/`
 
 ## Question
 
@@ -22,6 +22,44 @@ Does LLM-vision alignment follow which objects a caption names, with attributes,
 - Baselines in A to C: word counts, TF-IDF, five sets of word vectors, unweighted and weighted. Nothing fitted on the captions.
 - A swap interval that includes 0 is "no effect detected", reported with its upper end.
 
+**Added 2026-12-16, after A to C and before any of its scores: the dataset's paraphrase P2** (Mistral-7B, corrected by two experts; about 5 words changed, N changes 1 to 3).
+
+- Same scoring, layer pairs and clamp values as A, every item except the 6 whose N or P2 equals P1.
+- **Tests (Holm, 5):** false caption minus paraphrase, score(N) - score(P2), in each of the five categories. DINOv2, k = 10, ten LLMs. Above 0: the true paraphrase aligns worse than the false caption.
+- Also: loss of P2 against P1, the two swap sets pooled, baselines, other vision models, the older scoring (all captions replaced at once).
+
 ## Run
 
-`prepare.py` locally, `run.py` through `infra/runpod/run_exp047.sh`, `analyze.py` locally. Tests: `tests/test_exp047_objects_binding.py`.
+`prepare.py` locally, `run.py` through `infra/runpod/run_exp047.sh`, `analyze.py` and `plot.py` locally. Tests: `tests/test_exp047_objects_binding.py`.
+
+## Results
+
+Ten LLMs, DINOv2, mutual k-NN at k = 10. All numbers: `results/exp-047-objects-binding/tables.md`; figure: `figure.pdf` there. The original captions score .200 above chance (LLMs).
+
+**Primary tests**
+
+| test | loss difference / loss | p (Holm) | LLMs > 0 |
+|---|---|---:|---:|
+| object - attribute | +.060 [.042, .077] | .003 | 10/10 |
+| object - relation | +.058 [.040, .076] | .003 | 10/10 |
+| attributes swapped | +.006 [-.005, .017] | .45 | 9/10 |
+| roles swapped | +.015 [-.016, .045] | .45 | 10/10 |
+
+- **A wrong object costs .067 [.051, .082]. A wrong attribute costs .007 [-.003, .017], a wrong relation .009 [-.000, .018].** The gap holds for one-word edits, clean word classes, the same 353 images,
+  deleted instead of replaced words, k = 100, the pair score and all five vision models (10/10 LLMs each time).
+- **Another person's true caption costs nothing:** .000 [-.009, .009] over all 1,542 images, although it repeats only about 42% of the nouns.
+- **The baselines show the same pattern.** Wrong object: word counts .041, word vectors .051, TF-IDF .096. In no category do LLMs lose reliably more than TF-IDF or weighted word vectors.
+  Word counts treat every one-word edit alike, and still lose .033 for an object against .008 for an attribute.
+- **Binding: no effect detected.** With exactly the same words: attributes .007 [-.004, .018], roles .007 [-.029, .042]. Role swaps have 222 images; an effect up to .045 is not excluded.
+  The older scoring gives roles .037 [.006, .069], the only one of the swap checks whose interval excludes 0.
+- **Five human captions (COCO-5k).** An image's LLM score varies as much over its five captions (SD .086) as between images (.080); the five set scores are .104 to .105.
+  Within an image, each noun that another describer also uses adds .012 [.008, .016], an attribute .011 [.004, .017], a verb .010 [.004, .016], a preposition -.001 [-.006, .003].
+  Captions hold 2.3 such nouns, 0.35 attributes and 0.48 verbs. So attributes that people agree on do help; they are rare. This is a correlation, not an intervention.
+- **Word classes (COCO-5k).** Full caption .103, nouns alone .107, without nouns .023 (as many random words removed: .056). Adding attributes to the nouns: -.007 [-.011, -.003].
+  Removing attributes: -.003 [-.006, -.000]; removing verbs and prepositions: -.011 [-.016, -.005]. TF-IDF and word vectors behave alike.
+
+**Reading.** Alignment follows which objects a caption names. It does not show whether an LLM represents attributes or roles: the vision side or the measure may be blind to them.
+
+**Limits.** SugarCrepe++ attribute and relation edits may be visually smaller than object edits. Intervals are wide by design (image error x 1.5, 4 degrees of freedom).
+
+**Checks.** Caption 1 of COCO reproduces the stored scores of exp-036 within .0002 (Qwen2.5-1.5B, five vision models). Three RTX PRO 4500 pods, about 25 min each, about $1, terminated.

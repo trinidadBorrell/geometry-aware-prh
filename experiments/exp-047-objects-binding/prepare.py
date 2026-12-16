@@ -5,7 +5,7 @@ Writes <out>/texts.json.gz:
     five    [5][5000]   COCO captions 1-5
     masks   {name: [5000]}  caption 1 with word classes kept or removed, and random controls (2 draws)
     pool    [1542]      index into `files`; pool_text: the original caption that stands for each image
-    items   [4757]      cat, image (pool index), P1, N, D (P1 without the edited words, replace sets), O (4 indices into
+    items   [4757]      cat, image (pool index), P1, N, P2 (the dataset's paraphrase of P1), D (P1 without the edited words, replace sets), O (4 indices into
                         `five`), n_changed, clean (only words of the expected class change), same_words
 
     uv run python experiments/exp-047-objects-binding/prepare.py --out results/exp-047-objects-binding
@@ -82,11 +82,12 @@ def main() -> None:
     for cat in CATS:
         z = json.loads((ROOT / f"data/external/sugarcrepe_pp/{cat}.json").read_text(encoding="utf-8"))
         raw += [{"cat": cat, **x} for x in (z.values() if isinstance(z, dict) else z)]
-    P, N = (list(nlp.pipe([MK.norm(x[k]) for x in raw])) for k in ("caption", "negative_caption"))
+    P, N, P2 = (list(nlp.pipe([MK.norm(x[k]) for x in raw])) for k in ("caption", "negative_caption", "caption2"))
     used = sorted({where[x["filename"]] for x in raw})
     pos, pool_text, items = {f: i for i, f in enumerate(used)}, [None] * len(used), []
-    for x, dp, dn in zip(raw, P, N, strict=True):
+    for x, dp, dn, d2 in zip(raw, P, N, P2, strict=True):
         f, e = where[x["filename"]], edit(dp, dn)
+        q = edit(dp, d2)
         caps = [five[j][f] for j in range(5)]
         own = max(range(5), key=lambda j: difflib.SequenceMatcher(None, caps[j].lower(), dp.text.lower()).ratio())
         if pool_text[pos[f]] is None:
@@ -97,7 +98,7 @@ def main() -> None:
             e["clean"] = set(e["pos"]) <= EXPECTED[x["cat"]]
         if e["D"] is not None and not any(c.isalnum() for c in e["D"]):
             e["D"] = None
-        items.append({"cat": x["cat"], "id": x["id"], "image": pos[f], "P1": dp.text, "N": dn.text, "O": [j for j in range(5) if j != own], **e})
+        items.append({"cat": x["cat"], "id": x["id"], "image": pos[f], "P1": dp.text, "N": dn.text, "P2": d2.text, "P2_changed": q["n_changed"], "P2_identical": q["identical"], "O": [j for j in range(5) if j != own], **e})
     docs = [[(t.text_with_ws, t.is_alpha, t.pos_) for t in q] for q in nlp.pipe(five[0], batch_size=256)]
     out = {"files": files, "five": five, "masks": masks(docs), "pool": used, "pool_text": pool_text, "items": items}
     with gzip.open(a.out / "texts.json.gz", "wt", encoding="utf-8") as fh:
