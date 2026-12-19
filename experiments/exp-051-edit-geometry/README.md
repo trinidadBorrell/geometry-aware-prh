@@ -42,8 +42,8 @@ All numbers: `results/exp-051-edit-geometry/analysis/analysis.md`; figures `dept
   The paraphrase lies at 0.74 times the distance of another person's caption of the image (PO -0.44); word-level: 0.38 to 0.60 (PO -0.73 to -1.41).
   The false caption against the other people's captions (NO) is about the same in both (-0.94 LLMs, -0.71 to -1.05 word-level, objects).
 - **Deleting a word moves LLMs more than replacing it** (DN +0.26 objects, +0.08 attributes, +0.06 relations); for every word-level representation the replacement moves more (counts -0.45, weighted vectors -0.12).
-- **Checks hold:** one-word edits, clean word class, standardised dimensions (all 9 contrasts of the same sign, intervals excluding 0).
-  Embedding layer: LLMs already below TF-IDF (-0.25 to -0.55), not below counts.
+- **Checks hold:** one-word edits, clean word class, standardised dimensions (all 18 contrasts negative, every interval excluding 0).
+  Embedding layer: LLMs already below TF-IDF (-0.25 to -0.55); against counts +0.11 [-0.01, +0.23], +0.04 [-0.08, +0.16], -0.10 [-0.15, -0.05].
 - **Depth:** NP falls from -0.19 (embedding) to -0.61 at a fifth of the depth and stays (objects); PO rises from -0.78 to -0.45 in the same span.
   Role swaps go the other way: NP -0.73 at the embedding layer, -0.24 at the last, so deeper layers separate a role swap more, relative to the paraphrase.
 - **Length is not the cause** (exploratory, after the scores): where P2 and N keep P1's word count (438 items), NP is -0.64 for LLMs, +0.14 TF-IDF, +0.17 weighted fastText, -0.36 counts.
