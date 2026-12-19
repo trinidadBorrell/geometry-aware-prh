@@ -219,8 +219,9 @@ def run_llm(a, d, texts, base, dirs, row, vis, rep: str) -> None:
     h = (
         Path("/root/hf-scratch/hub") / f"models--{rep.replace('/', '--')}"
     )  # container disk only, never the volume
-    if h.exists() and not h.is_symlink():
-        shutil.rmtree(h, ignore_errors=True)
+    for q in (h, h.parent.parent / h.name):  # the loader caches under HF_HOME itself
+        if q.exists() and not q.is_symlink():
+            shutil.rmtree(q, ignore_errors=True)
 
 
 def main() -> None:
