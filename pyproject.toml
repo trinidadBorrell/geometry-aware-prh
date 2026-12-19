@@ -34,6 +34,8 @@ dependencies = [
     "personamanifold",
     "open-clip-torch>=3.3.0",
     "statsmodels>=0.15.0",
+    "nltk>=3.9",
+    "spacy>=3.8",
 ]
 
 [project.optional-dependencies]
