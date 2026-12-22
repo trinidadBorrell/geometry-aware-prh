@@ -5,6 +5,7 @@
   `last`: the last token at every layer; `mean`: the mean over tokens at every layer, as for the LLMs.
 - `lexical`: word counts, TF-IDF and five sets of word vectors, unweighted and weighted (exp-046's features).
 - `coco`: lists of the stored COCO features (exp-039) of all 19 LLMs.
+- `feats`: features of the full caption sets for any LLM, stored as below, without lists.
 - `llm`: intact captions, E1's code (mean over tokens, clamp, l2). For the ten LLMs of E1 the features of the full
   caption sets are stored under <activations>/<model>/<dataset>_eval_<set>/features.pt as {"features": [n, L, d]
   float16, prepared} with meta.json; the first sentences and the nine extra LLMs leave only lists (volume quota).
@@ -256,6 +257,27 @@ def stage_llm(a, masks) -> None:
         drop_weights(repo)
 
 
+def stage_feats(a, masks) -> None:
+    """Features only, no lists: every LLM on the three full caption sets (COCO is stored by exp-039)."""
+    for repo in a.llms:
+        todo = [k for k in ("wit/orig", "docci/dfull", "wit/gfull") if not (C.feature_dir(a.activations, repo, k) / "features.pt").exists()]
+        if not todo:
+            continue
+        t0 = time.time()
+        model, tok = R36.load_llm(repo)
+        log(f"{repo}: loaded, {time.time() - t0:.0f}s")
+        for key in todo:
+            t0 = time.time()
+            layers = R36.llm_layers(model, tok, masks.texts(key), a.tokens)
+            store(a, repo, key, layers, "features", {"pool": "mean over tokens"})
+            log(f"{repo} {key}: features stored, {time.time() - t0:.0f}s")
+            del layers
+            free()
+        del model, tok
+        free()
+        drop_weights(repo)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("stages")
@@ -275,7 +297,7 @@ def main() -> None:
     masks = Masks(a)
     for s in a.stages.split(","):
         log(f"=== {s}")
-        {"dinov3": stage_dinov3, "embed": stage_embed, "lexical": stage_lexical, "coco": stage_coco, "llm": stage_llm}[s](a, masks)
+        {"dinov3": stage_dinov3, "embed": stage_embed, "lexical": stage_lexical, "coco": stage_coco, "llm": stage_llm, "feats": stage_feats}[s](a, masks)
 
 
 if __name__ == "__main__":
