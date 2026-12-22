@@ -129,8 +129,14 @@ def save(obj, path: Path) -> None:
     tmp.rename(path)
 
 
+def stored(a, repo: str, key: str, name: str) -> Path:
+    """In --store if it was written there, else on the volume."""
+    new = C.feature_dir(a.store or a.activations, repo, key) / f"{name}.pt"
+    return new if new.exists() else C.feature_dir(a.activations, repo, key) / f"{name}.pt"
+
+
 def store(a, repo: str, key: str, layers: list, name: str, pool: str) -> None:
-    d, h = C.feature_dir(a.activations, repo, key), torch.stack([x.half().cpu() for x in layers], 1)
+    d, h = C.feature_dir(a.store or a.activations, repo, key), torch.stack([x.half().cpu() for x in layers], 1)
     assert torch.isfinite(h).all()
     save({"features": h, "pool": pool}, d / f"{name}.pt")
     (d / f"meta{'' if name == 'features' else '_' + name}.json").write_text(json.dumps(
@@ -255,7 +261,7 @@ def stage_cka(a) -> None:
     path = a.out / "cka.jsonl"
     done = {(r["set"], r["rep"]) for r in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
     for key in a.sets:
-        reps = [(f"llm/{m}@{r}", C.feature_dir(a.activations, m, key) / f"{n}.pt") for m in a.models for r, n in (("own", "features_emb"), ("mean", "features")) if r == "own" or m in BASE]
+        reps = [(f"llm/{m}@{r}", stored(a, m, key, n)) for m in a.models for r, n in (("own", "features_emb"), ("mean", "features")) if r == "own" or m in BASE]
         reps = [(r, f) for r, f in reps if (key, r) not in done]
         if not reps:
             continue
@@ -286,6 +292,7 @@ def main() -> None:
     for x in ("e1", "tags", "lists", "deep", "out"):
         p.add_argument(f"--{x}", type=Path, required=True)
     p.add_argument("--activations", type=Path, default=Path("/workspace/activations"))
+    p.add_argument("--store", type=Path, help="write features here instead (the volume has a 700 GB quota)")
     p.add_argument("--sets", type=lambda s: s.split(","), default=C.SETS)
     p.add_argument("--tokens", type=int, default=5000)
     p.add_argument("--perms", type=int, default=20)
