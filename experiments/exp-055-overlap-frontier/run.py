@@ -33,6 +33,8 @@ LLMS = [*R36.CORE_LLMS, *C.EXTRA]
 TAUS = {"wit/orig": [0.0], "coco/c1": [0.0], "docci/dfull": [0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.15],
         "wit/gfull": [0.07, 0.08, 0.09, 0.10, 0.11, 0.12, 0.15, 0.20]}  # fmt: skip
 K100 = {"wit/orig": [0.0], "coco/c1": [0.0], "docci/dfull": [0.03, 0.05, 0.08], "wit/gfull": [0.08, 0.10, 0.15]}
+EMBED = [C.QWEN3, "Qwen/Qwen3-Embedding-4B", "Qwen/Qwen3-Embedding-0.6B", "unsloth/embeddinggemma-300m", "ibm-granite/granite-embedding-english-r2",
+         "ibm-granite/granite-embedding-small-english-r2"]  # their own output (exp-052, exp-054)
 COVERAGE = (0.5, 0.9)  # the other IDFs are compared where they leave as many captions
 MIN_COUNT = 500
 HALF = torch.half if torch.cuda.is_available() else torch.float32
@@ -140,8 +142,9 @@ def sources(a, key: str, texts: list[str], j: torch.Tensor):
         yield f"lexical/{r}", 1, lambda i, x=x: gram(unit(x)), True
     yield "lexical/overlap", 1, lambda i: j, True
     load = lambda f: torch.load(f, map_location="cpu", mmap=True, weights_only=False)  # noqa: E731
-    q = load(C.feature_dir(a.activations, C.QWEN3, key) / "features_emb.pt")["features"][: a.limit]
-    yield "qwen3emb/emb", 1, lambda i: gram(unit(q[:, 0])), False
+    for repo in EMBED:
+        q = load(C.feature_dir(a.activations, repo, key) / "features_emb.pt")["features"][: a.limit]
+        yield "qwen3emb/emb" if repo == C.QWEN3 else f"emb/{repo}", 1, lambda i, q=q: gram(unit(q[:, 0])), False
     for repo in a.llms:
         x = load(llm_file(a, repo, key))
         x = (x["features"] if isinstance(x, dict) else x)[: a.limit]
@@ -165,7 +168,7 @@ def vision(a, v: str, key: str) -> torch.Tensor:
 
 
 def missing_files(a) -> list[str]:
-    fs = [llm_file(a, r, k) for r in a.llms for k in a.sets] + [C.feature_dir(a.activations, C.QWEN3, k) / "features_emb.pt" for k in a.sets]
+    fs = [llm_file(a, r, k) for r in a.llms for k in a.sets] + [C.feature_dir(a.activations, r, k) / "features_emb.pt" for r in EMBED for k in a.sets]
     index = C.vision_index(a.e1, a.activations)
     fs += [Path(index[f"{v}/{k.split('/')[0]}_eval"]) for v in a.vision for k in a.sets]
     return [str(f) for f in fs if not f.exists()]
@@ -292,7 +295,7 @@ def check(a) -> bool:
         sel = SimpleNamespace(**{**vars(a), "llms": ["Qwen/Qwen2.5-1.5B"], "limit": None})
         lists, spans, at = [], {}, 0
         for rep, layers, sim_of, ties in sources(sel, key, texts, torch.zeros(1)):
-            if rep.startswith("lexical/") and rep[8:] not in ("counts", "tfidf_wt", "fasttext_mean"):
+            if rep.startswith("emb/") or (rep.startswith("lexical/") and rep[8:] not in ("counts", "tfidf_wt", "fasttext_mean")):
                 continue
             lists += [nearest(sim_of(i), every, 10, ties) for i in range(layers)]
             spans[rep], at = (at, at + layers), at + layers

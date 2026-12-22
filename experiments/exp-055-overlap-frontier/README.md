@@ -28,7 +28,8 @@ Calibrated mutual k-NN, k = 10: maximum over layer pairs minus the mean of the s
 draws of the pools. Under a random pairing the pools stay with the captions. k = 100 (10% of the pool; one draw, some tau) is secondary.
 
 Representations: counts, TF-IDF, five sets of word vectors (unweighted, weighted), 19 LLMs, Qwen3-Embedding-8B, and `overlap`: J itself as a
-similarity, i.e. what the overlap that tau still permits can reach. Vision: exp-052's six; main mean over the four trained without captions.
+similarity, i.e. what the overlap that tau still permits can reach. Secondary: the own output of exp-054's
+five other embedding models. Vision: exp-052's six; main mean over the four trained without captions.
 
 ## Readouts, fixed now
 

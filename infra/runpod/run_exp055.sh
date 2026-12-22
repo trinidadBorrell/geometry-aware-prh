@@ -25,6 +25,7 @@ get glove.2024.dolma.300d.zip https://downloads.cs.stanford.edu/nlp/data/wordvec
 get crawl-300d-2M.vec.zip https://dl.fbaipublicfiles.com/fasttext/vectors-english/crawl-300d-2M.vec.zip && wait $g || echo "Error: vectors"
 X() { timeout "${MAXTIME:-4h}" uv run --no-sync python experiments/exp-055-overlap-frontier/run.py --e1 $RES/exp-036-regime-ladder --exp029 $RES/exp-029-ood-word-vectors \
   --exp046 $RES/exp-046-unimodal --exp052 $RES/exp-052-word-disjoint --vectors /root/vectors --prep $KEEP/prep "$@"; }
+mkdir -p /root/smoke && cp $RES/exp-052-word-disjoint/wikitext103_df.json "$OUT/" && cp "$OUT/wikitext103_df.json" /root/smoke/  # WikiText counts of every token, exp-052
 status=0
 echo "=== smoke"
 X --out /root/smoke --limit 1500 --pool 150 --draws 2 --perms 3 --sets docci/dfull --taus 0.03,0.05 --vision dinov2g --llms Qwen/Qwen2.5-0.5B,Qwen/Qwen2.5-7B || status=1
