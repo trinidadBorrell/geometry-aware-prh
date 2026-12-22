@@ -72,3 +72,28 @@ Calibrated mutual k-NN as everywhere: maximum over layer pairs minus the mean of
 ## Run
 
 Five GPU pods in EU-RO-1 at the same time (approved by the PI): features with `run_exp052.sh` (first two pods) and `run_exp052_feats.sh`, then lists and scores split by caption set with `run_exp052_score.sh`. Nouns: `tag.py`, `candidates.py` (local).
+
+## Results (2026-12-22)
+
+Calibrated mutual 10-NN, mean over the four vision models trained without captions. Everything is in `analysis.json`; paper tables from `paper/make_exp052.py`.
+
+| Set | candidates | counts | TF-IDF | vectors | weighted | LLMs (10) | Qwen3-Emb. | slope on HellaSwag, 19 LLMs |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Wikipedia, short | all | .021 | .029 | .032 | .033 | .054 | .057 | +.087 |
+| | no shared word | .001 | .002 | .014 | .016 | .038 | .039 | +.081 [.069, .097] |
+| COCO | all | .051 | .088 | .075 | .088 | .083 | .124 | +.047 |
+| | no shared word | .002 | .001 | .037 | .046 | .059 | .110 | +.085 [.062, .120] |
+| DOCCI | all | .039 | .110 | .078 | .095 | .152 | .208 | +.165 |
+| | no shared noun | .004 | .012 | .029 | .037 | .080 | .095 | +.109 [.086, .141] |
+| Wikipedia, long | all | .109 | .184 | .144 | .149 | .192 | .201 | +.156 |
+| | no shared noun | .039 | .101 | .115 | .117 | .146 | .124 | +.097 [.074, .118] |
+
+- **Learned alignment exists on all four sets.** Every LLM exceeds counts under every disjoint rule. Weighted fastText stays above the ten LLMs on COCO (by .010).
+- **The trend with capability remains** under every rule (p < .001 at k = 10). On COCO at k = 100 it is weaker than among all captions (+.057 against +.135; HellaSwag p = .010, LogiQA 2 p = .117).
+- **Function words.** Without them counts rise on every set (COCO .051 to .076, long Wikipedia .109 to .169); the LLMs' lead over counts on COCO shrinks to +.006 [.000, .013]. Among disjoint captions little changes (unweighted vectors gain .003 to .005).
+- **DINOv3:** the orderings of E1 hold; LLMs exceed counts on all sets. **Qwen3-Embedding** exceeds counts on all sets and the mean LLM on all sets, but not on noun-disjoint long Wikipedia descriptions.
+- **Strict noun rule on DOCCI** (80% of the captions count): LLMs .106, counts .011.
+- **Anatomy** and pairs: `anatomy/*.json`, `pairs/*.json`; the pattern of COCO holds on the other sets and is weakest against TF-IDF on long Wikipedia descriptions.
+- **Checks:** 885 scores stored by E1 and exp-046 come back within .0006.
+
+Deviation: the readouts' word-disjoint condition was replaced by noun-disjoint candidates on the long sets (see the top). `run_exp052.sh` ran the first version of `extract.py` (commit 5229592); its `lexical`, `coco` and `llm` stages are now `lists` and `feats`.

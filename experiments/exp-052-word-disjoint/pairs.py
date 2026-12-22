@@ -24,7 +24,7 @@ def main(key: str) -> None:
     tx, n, cells, share = P.Text(texts), len(texts), {}, {}
     for v in NOCAP:
         z = np.load(OUT / "top10" / f"{key.replace('/', '_')}_all_{v}.npz")
-        rows = {(r["rep"]): r["cell"] for r in map(json.loads, (OUT / "knn.jsonl").read_text().splitlines()) if (r["set"], r["condition"], r["vision"], r["k"]) == (key, "all", v, 10)}
+        rows = {(r["rep"]): r["cell"] for r in map(json.loads, (OUT / "rows" / f"{key.replace('/', '_')}_all_{v}.jsonl").read_text().splitlines()) if (r["set"], r["condition"], r["vision"], r["k"]) == (key, "all", v, 10)}
         lay = lambda r, rows=rows: rows[r][1]  # noqa: E731
         for r, m in (("vision", "lexical/counts"), ("random", None)):  # do an image's ten nearest images have captions that share a word?
             q = z["vision"][lay(m)].astype(np.int64) if m else (np.arange(n)[:, None] + np.random.default_rng(0).integers(1, n, (n, 10))) % n
