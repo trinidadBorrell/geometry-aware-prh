@@ -5,7 +5,7 @@
   same way). Score = maximum over layer pairs minus the mean of the same maximum over random pairings.
   Writes knn/<set>_<condition>_<vision>.npz (grids, nulls per text layer, per-item overlaps at the best cells),
   knn.jsonl, and top10/ (ten nearest neighbours at the best cells, for the pair accounting).
-- `cka`: linear CKA for the pairs E1 does not have (DINOv3; Qwen3-Embedding), all candidates only.
+- `cka`: linear CKA for the pairs E1 does not have (DINOv3; Qwen3-Embedding's own output), all candidates only.
 Both compare what E1 (exp-036) and exp-046 stored for the same pairs; differences go to checks.jsonl.
 
     python score.py knn,cka --e1 .. --exp046 .. --activations .. --lists .. --out ..
@@ -173,13 +173,11 @@ def stage_cka(a) -> None:
             put(f"llm/{repo}", [x[: a.limit, i] for i in range(x.shape[1])], ["dinov3h", *(["dinov2g"] if "1.5B" in repo else [])])
         for v in [v for v in a.vision if v not in targets]:
             targets[v] = None
-        q = {r: load(C.feature_dir(a.activations, C.QWEN3, key) / f"features_{r}.pt")["features"] for r in ("last", "mean")}
+        q = load(C.feature_dir(a.activations, C.QWEN3, key) / "features_emb.pt")["features"]
         for v in a.vision:
             if targets[v] is None:
                 targets[v] = SC.Target.build(v, C.vision_layers(a.e1, a.activations, v, key.split("/")[0], a.limit)[0], range(7), "cuda", grams=True)
-            put("qwen3emb/emb", [q["last"][: a.limit, -1]], [v])
-            for r in ("last", "mean"):
-                put(f"qwen3emb/{r}", [q[r][: a.limit, i] for i in range(q[r].shape[1])], [v])
+            put("qwen3emb/emb", [q[: a.limit, 0]], [v])
             targets[v] = None
             gc.collect()
             torch.cuda.empty_cache()

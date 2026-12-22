@@ -5,8 +5,9 @@
   `last`: the last token at every layer; `mean`: the mean over tokens at every layer, as for the LLMs.
 - `lexical`: word counts, TF-IDF and five sets of word vectors, unweighted and weighted (exp-046's features).
 - `coco`: lists of the stored COCO features (exp-039) of all 19 LLMs.
-- `llm`: intact captions, E1's code (mean over tokens, clamp, l2). Features are stored under
-  <activations>/<model>/<dataset>_eval_<set>/ as {"features": [n, L, d] float16, prepared, "clamp"} with meta.json.
+- `llm`: intact captions, E1's code (mean over tokens, clamp, l2). For the ten LLMs of E1 the features of the full
+  caption sets are stored under <activations>/<model>/<dataset>_eval_<set>/features.pt as {"features": [n, L, d]
+  float16, prepared} with meta.json; the first sentences and the nine extra LLMs leave only lists (volume quota).
 
 Lists: <lists>/<dataset>_<set>/<rep>.pt = {condition: [L, n, 100] int16}.
 
@@ -91,6 +92,11 @@ def stage_dinov3(a, masks) -> None:
     X16 = R36._module("exp016_extract", ROOT / "exp-016-positive-controls" / "extract.py")
     model = None
     for ds in ("coco", "docci", "wit"):
+        if ds == "docci" and a.limit is None:  # the images were fetched again: same rows, same order as E1's captions?
+            import pandas as pd
+
+            d = pd.read_parquet(a.raw / "data" / "docci.parquet", columns=["caption", "role"])
+            assert [" ".join(t.split()) for t in d[d.role == "eval"]["caption"]] == masks.texts("docci/dfull")
         out = a.activations / C.DINOV3 / f"{ds}_eval_7blocks"
         if (out / "features.pt").exists():
             continue
@@ -98,7 +104,7 @@ def stage_dinov3(a, masks) -> None:
             model = timm.create_model(C.DINOV3, pretrained=True).cuda().eval()
             tf = create_transform(**resolve_data_config(model.pretrained_cfg, model=model))
             log(f"DINOv3: {tf}")
-        images = R36.PREP._images(SimpleNamespace(exp016=a.exp016, exp034=a.exp034, raw=a.raw, data=a.e1 / "data"), ds, "eval")
+        images = R36.PREP._images(SimpleNamespace(exp016=a.exp016, exp034=a.exp034, raw=a.raw, data=a.raw / "data"), ds, "eval")
         n, t0, feats = len(images) if a.limit is None else a.limit, time.time(), []
         idx = X16.layer_subset(len(model.blocks), max(n, X16.N_SMALL + 1))
         with ThreadPoolExecutor(a.workers) as pool:
@@ -159,7 +165,7 @@ def store(a, repo: str, key: str, layers: list, name: str, meta: dict) -> None:
     save({"features": h, **meta}, d / f"{name}.pt")
     (d / f"meta{'' if name == 'features' else '_' + name}.json").write_text(json.dumps(
         {"model": repo, "layer": "all hidden states, 0 = input embeddings", "dataset": key, "seed": None, "dtype": "float16",
-         "shape": list(h.shape), "layout": "[n, layer, d], clamped at the 0.95 quantile and l2-normalised", **meta,
+         "shape": list(h.shape), "layout": "[n, layer, d]; LLMs: clamped at the 0.95 quantile over all layers; l2-normalised", **meta,
          "made_by": "exp-052 extract.py"}, indent=1))  # fmt: skip
 
 
@@ -178,8 +184,9 @@ def stage_embed(a, masks) -> None:
         for name, f in (("last", last), ("mean", mean)):
             layers, v = prepare(f)
             out[name] = C.lists_for(layers, masks(key))
-            if a.limit is None:
-                store(a, C.QWEN3, key, layers, f"features_{name}", {"pool": f"{name} token" if name == "last" else "mean over tokens", "clamp": v})
+            log(f"  {name}: clamp {v:.3f}")
+        if a.limit is None:
+            store(a, C.QWEN3, key, [F.normalize(last[:, -1], dim=-1)], "features_emb", {"pool": "last token, final layer; not clamped"})
         del last, mean, layers
         save(out, list_file(a, key, "qwen3emb"))
         log(f"Qwen3-Embedding {key}: {time.time() - t0:.0f}s")
@@ -226,7 +233,8 @@ def stage_coco(a, masks) -> None:
 def stage_llm(a, masks) -> None:
     for repo in a.llms:
         sets = [k for k in a.sets if k != "coco/c1" and (repo not in C.EXTRA or k in C.DISJOINT)]
-        todo = [k for k in sets if not list_file(a, k, repo).exists() or (a.limit is None and not (C.feature_dir(a.activations, repo, k) / "features.pt").exists())]
+        keep = {k for k in sets if a.limit is None and repo not in C.EXTRA and k not in C.FIRST}
+        todo = [k for k in sets if not list_file(a, k, repo).exists() or (k in keep and not (C.feature_dir(a.activations, repo, k) / "features.pt").exists())]
         if not todo:
             continue
         t0 = time.time()
@@ -238,7 +246,7 @@ def stage_llm(a, masks) -> None:
             t1 = time.time()
             save(C.lists_for(layers, masks(key)), list_file(a, key, repo))
             t2 = time.time()
-            if a.limit is None:
+            if key in keep:
                 store(a, repo, key, layers, "features", {"pool": "mean over tokens"})
             log(f"{repo} {key}: forward {t1 - t0:.0f}s, lists {t2 - t1:.0f}s, features saved {time.time() - t2:.0f}s")
             del layers

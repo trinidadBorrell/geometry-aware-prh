@@ -26,7 +26,7 @@ Earlier word-disjoint scores (exp-040, exp-046) cover COCO and short Wikipedia c
 
 ## Models
 
-- LLMs: the ten of E1 on all sets; nine more (exp-046's panel of 19) on the four sets with word-disjoint scores. Intact captions only. Features are stored on the volume.
+- LLMs: the ten of E1 on all sets; nine more (exp-046's panel of 19) on the four sets with word-disjoint scores. Intact captions only. The ten LLMs' features on the three full sets are stored on the volume (`activations/<model>/<dataset>_eval_<set>/`); for the first sentences and the nine extra LLMs only the 100 nearest neighbours per layer are kept.
 - Word-level: counts, TF-IDF, five sets of word vectors, each unweighted and weighted (exp-046).
 - Vision: E1's five and DINOv3 ViT-H+/16. Headline means stay over the four of E1 trained without captions, because the shuffled controls exist only for them; DINOv3 is reported separately.
 - Qwen3-Embedding-8B, documents without an instruction. Main readout: its own output (final layer, last token), one text layer. Its pooling was fixed in training, so no pooling is chosen here. Also the last token and the mean over tokens at every layer, to compare poolings within one model.

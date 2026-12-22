@@ -33,6 +33,10 @@ vectors() {
   get glove.2024.dolma.300d.zip https://downloads.cs.stanford.edu/nlp/data/wordvecs/glove.2024.dolma.300d.zip & local g=$!
   get crawl-300d-2M.vec.zip https://dl.fbaipublicfiles.com/fasttext/vectors-english/crawl-300d-2M.vec.zip && wait $g
 }
+docci_images() {  # the images are not on the volume; exp-036's own stage fetches and resizes them
+  [ -f /root/raw/data/docci.parquet ] && return 0
+  uv run --no-sync python experiments/exp-036-regime-ladder/prepare.py docci --data /root/raw/data --raw /root/raw $E16
+}
 coco_images() {
   [ -f /root/raw/coco/.done ] && return 0
   mkdir -p /root/raw/coco && curl -fsSL --retry 5 -o /root/raw/coco/val2017.zip http://images.cocodataset.org/zips/val2017.zip &&
@@ -45,11 +49,11 @@ EXTRA=bigscience/bloomz-560m,bigscience/bloomz-1b1,bigscience/bloomz-3b,Qwen/Qwe
 status=0
 if [ "$ROLE" = a ]; then
   vectors & V=$!
-  coco_images & I=$!
   (
     set -e
-    wait $I || true
-    [ -f /root/raw/coco/.done ] || coco_images
+    docci_images & D=$!
+    coco_images
+    wait $D
     echo "=== smoke"
     py $X/extract.py dinov3,embed $B $E16 --out /root/smoke --lists /root/smoke/lists --activations /root/smoke/act --limit 300 --sets coco/c1,docci/ds1
     rm -rf /root/smoke
