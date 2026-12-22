@@ -1,6 +1,6 @@
 # exp-054: text embedding models of several sizes
 
-**Status:** running 2026-12-22.
+**Status:** done 2026-12-22.
 
 **Question.** Do text embedding models converge towards vision with size as LLMs do? At similar size, which align better? Where do they stand against
 word-level references, among all captions and among captions that share no word (or no noun)? How far do text representations agree with each other?
@@ -62,3 +62,7 @@ features under `/workspace/activations/<model>/` (own output of every model; all
   still agree with word counts (COCO .17), embedding models do not (.01): only function words can produce this.
 - Agreement of LLMs with embedding models rises with LLM size on all sets and rules (.004 to .049 per tenfold parameters).
 - Checks: own output against sentence-transformers, cosine >= .9996; Qwen3-Embedding-8B within .0004 of exp-052; self-overlap of every representation is 1.
+- Other scales (`scales.py`): at k = 100 LLMs gain more with size on the short sets (COCO .023 against .007), slopes stay close on the long ones. Linear CKA:
+  slopes embedding / LLMs .032 / .035, .016 / .009, .045 / .032, .076 / .040 (short Wikipedia, COCO, DOCCI, long Wikipedia); at similar size the lead
+  stays on COCO (+.033 to +.052), vanishes on DOCCI, and turns negative on long Wikipedia (-.035 to -.073).
+- k/N curves of every readout are saved in `{a,b}/kn.jsonl`; raw scores at k = 10 and 100 equal those in `rows/` within 1e-5.
