@@ -19,7 +19,13 @@ echo "=== smoke"
 run kn,cka --out /root/smoke --limit 1500 --sets coco/c1 --llms Qwen/Qwen2.5-1.5B,Qwen/Qwen2.5-0.5B --perms 2 || status=1
 if [ $status = 0 ]; then
   echo "=== run"
-  if [ "$ROLE" = a ]; then run kn --sets docci/dfull --out "$OUT" && run kn --sets wit/gfull --out "$OUT" || status=1  # one process per set: 24 GB of RAM
+  if [ "$ROLE" = a ]; then 
+    run kn --sets docci/dfull --out "$OUT" || status=1
+    # two halves of the LLMs: the 13B lists do not fit in 24 GB of RAM; permutations are seeded, so the scores are the same
+    BQ=bigscience/bloomz-560m,bigscience/bloomz-1b1,bigscience/bloomz-1b7,bigscience/bloomz-3b,bigscience/bloomz-7b1,Qwen/Qwen2.5-0.5B,Qwen/Qwen2.5-1.5B,Qwen/Qwen2.5-3B,Qwen/Qwen2.5-7B
+    LG=openlm-research/open_llama_3b,openlm-research/open_llama_7b,openlm-research/open_llama_13b,unsloth/Llama-3.2-1B,unsloth/Llama-3.2-3B,NousResearch/Meta-Llama-3.1-8B,huggyllama/llama-7b,huggyllama/llama-13b,unsloth/gemma-2-2b,unsloth/gemma-2-9b
+    run kn --sets wit/gfull --llms "$BQ" --out "${OUT}_half1" || status=1
+    run kn --sets wit/gfull --llms "$LG" --out "${OUT}_half2" || status=1
   else
     run kn --sets wit/orig --out "$OUT" && run kn --sets coco/c1 --out "$OUT" || status=1
     run cka --out "$OUT" || status=1
