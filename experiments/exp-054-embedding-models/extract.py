@@ -109,9 +109,10 @@ def reference(repo: str, texts: list[str]) -> torch.Tensor:
 
     s = SentenceTransformer(repo, model_kwargs={"torch_dtype": torch.bfloat16 if "Qwen3" in repo else torch.float32}, device="cuda")
     kw = {"prompt": PROMPT} if repo == GEMMA else {}
-    x = s.encode(texts, batch_size=8, convert_to_tensor=True, normalize_embeddings=True, **kw).float().cpu()
+    x = s.encode(texts, batch_size=8, convert_to_tensor=True, **kw).float().cpu()
     del s
-    return x
+    free()
+    return F.normalize(x, dim=-1)  # here, not in bf16, which leaves norms up to .2% off 1
 
 
 def prepared(f: torch.Tensor):
@@ -167,13 +168,14 @@ def stage_lists(a) -> None:
         todo = [k for k in a.sets if not file(k, repo, "all").with_suffix(".done").exists()]
         if not todo:
             continue
-        t0 = time.time()
+        t0, first = time.time(), texts[a.sets[0]][:64]
+        ref = None if repo in BASE else reference(repo, first)  # before our copy is loaded: two 8B models do not fit
         model, tok, dense = load(repo)
         log(f"{repo}: loaded, {time.time() - t0:.0f}s")
-        if repo not in BASE:
-            t = [PROMPT + x if repo == GEMMA else x for x in texts[a.sets[0]][:64]]
+        if ref is not None:
+            t = [PROMPT + x if repo == GEMMA else x for x in first]
             got = F.normalize(states(model, tok, repo, t, a.tokens, dense)["own"][:, 0], dim=-1)
-            low = float((got * reference(repo, texts[a.sets[0]][:64])).sum(1).min())
+            low = float((got * ref).sum(1).min())
             log(f"{repo}: lowest cosine with sentence-transformers {low:.5f}")
             assert low > 0.999, repo
             free()
