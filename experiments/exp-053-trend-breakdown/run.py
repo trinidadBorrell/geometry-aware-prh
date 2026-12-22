@@ -102,8 +102,8 @@ def stage_kn(a) -> None:
     for f in (a.exp052 / "rows").glob("*.jsonl"):
         for r in map(json.loads, f.read_text().splitlines()):
             stored[r["set"], r["condition"], r["vision"], r["rep"], r["k"]] = r["raw"] - r["null"]
-    for key in a.sets:
-        todo = [c for c in RULES[key] if (key, c) not in done]
+    for key, group in [(k, g) for k in a.sets for g in (RULES[k][:1], RULES[k][1:])]:  # two passes: the lists of `all` alone take 14 GB
+        todo = [c for c in group if (key, c) not in done]
         if not todo:
             continue
         texts = C.texts_of(a.e1, key, a.limit)
