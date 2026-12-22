@@ -3,16 +3,14 @@
 - `dinov3`: DINOv3 ViT-H+/16 on the three image sets, CLS after each block, E1's seven blocks and file format.
 - `embed`: Qwen3-Embedding-8B, documents without instruction. `emb`: its own output (final layer, last token);
   `last`: the last token at every layer; `mean`: the mean over tokens at every layer, as for the LLMs.
-- `lexical`: word counts, TF-IDF and five sets of word vectors, unweighted and weighted (exp-046's features).
-- `coco`: lists of the stored COCO features (exp-039) of all 19 LLMs.
-- `feats`: features of the full caption sets for any LLM, stored as below, without lists.
-- `llm`: intact captions, E1's code (mean over tokens, clamp, l2). For the ten LLMs of E1 the features of the full
-  caption sets are stored under <activations>/<model>/<dataset>_eval_<set>/features.pt as {"features": [n, L, d]
-  float16, prepared} with meta.json; the first sentences and the nine extra LLMs leave only lists (volume quota).
+- `feats`: LLMs on intact captions, E1's code (mean over tokens, clamp, l2), stored under
+  <activations>/<model>/<dataset>_eval_<set>/features.pt as {"features": [n, L, d] float16} with meta.json.
+- `lists`: the 100 nearest captions of every caption, per layer and candidate rule, for the word-level representations
+  (exp-046's features; `_nofw`: function words removed), Qwen3-Embedding's output and the LLMs' stored features.
 
-Lists: <lists>/<dataset>_<set>/<rep>.pt = {condition: [L, n, 100] int16}.
+Lists: <lists>/<dataset>_<set>/<rep>.pt = {candidate rule: [L, n, 100] int16}.
 
-    python extract.py dinov3,embed,lexical,coco,llm --e1 .. --exp016 .. --exp034 .. --exp029 .. --exp046 .. \\
+    python extract.py dinov3,embed,feats,lists --e1 .. --exp016 .. --exp034 .. --exp029 .. --exp046 .. --tags .. \\
         --vectors <dir> --activations /workspace/activations --lists <dir> --out <dir>
 """
 
@@ -68,12 +66,11 @@ class Masks:
     def __call__(self, key: str) -> dict:
         if key != self.key:
             self.m = None
-            conds = ["all", "disjoint"] if key in C.DISJOINT else ["all"]
-            self.m = {c: C.allowed_for(key, self.texts(key), c).cuda() for c in conds}
+            self.m = {c: C.allowed_for(key, self.texts(key), c, self.a.tags).cuda() for c in C.CONDS[key]}
             self.key = key
-            if "disjoint" in self.m:
-                cnt = self.m["disjoint"].sum(1).cpu().numpy()
-                log(f"{key}: word-disjoint candidates min {cnt.min()}, 5% {np.percentile(cnt, 5):.0f}, median {np.median(cnt):.0f}")
+            for c, m in self.m.items():
+                cnt = m.sum(1).cpu().numpy()
+                log(f"{key} {c}: candidates min {cnt.min()}, 5% {np.percentile(cnt, 5):.0f}, median {np.median(cnt):.0f}")
         return self.m
 
 
@@ -197,64 +194,53 @@ def stage_embed(a, masks) -> None:
     drop_weights(C.QWEN3)
 
 
-# ---------------------------------------------------------------- word-level representations
+# ---------------------------------------------------------------- neighbour lists from stored features
 
 
-def stage_lexical(a, masks) -> None:
+def features_of(a, repo: str, key: str) -> torch.Tensor:
+    d = C.feature_dir(a.activations, repo, key) / "features.pt"
+    if key == "coco/c1":
+        d = a.activations / repo.replace("/", "__") / "coco_eval_5captions" / "features_c0.pt"
+    x = torch.load(d, map_location="cpu", mmap=True)
+    return x["features"] if isinstance(x, dict) else x
+
+
+def stage_lists(a, masks) -> None:
+    """Word-level representations (with and without function words), Qwen3-Embedding's output, then every LLM whose features
+    are there; waits for the others up to a.wait seconds."""
     R46 = R36._module("exp046_run", ROOT / "exp-046-unimodal" / "run.py")
     d = SimpleNamespace(a=SimpleNamespace(prep=a.exp046, out=a.out, exp029=a.exp029, vectors=a.vectors), five=[masks.texts(k) for k in a.sets], _lex=None)
     for key in a.sets:
-        if list_file(a, key, "lexical").exists():
-            continue
-        t0 = time.time()
-        f = R46.Data.lexical(d, masks.texts(key))
-        save({r: C.lists_for([f[r]], masks(key)) for r in R46.LEX}, list_file(a, key, "lexical"))
-        log(f"word-level {key}: {time.time() - t0:.0f}s")
-        del f
+        if not list_file(a, key, "lexical").exists():
+            t0 = time.time()
+            f = R46.Data.lexical(d, masks.texts(key))
+            out = {r: C.lists_for([f[r]], masks(key)) for r in R46.LEX}
+            f = R46.Data.lexical(d, C.without_function_words(masks.texts(key)))
+            out |= {f"{r}_nofw": C.lists_for([f[r]], masks(key)) for r in R46.LEX}
+            save(out, list_file(a, key, "lexical"))
+            log(f"word-level {key}: {time.time() - t0:.0f}s")
+            del f
+        if not list_file(a, key, "qwen3emb").exists():
+            x = torch.load(C.feature_dir(a.activations, C.QWEN3, key) / "features_emb.pt", map_location="cpu")["features"]
+            save({"emb": C.lists_for([x[:, 0]], masks(key))}, list_file(a, key, "qwen3emb"))
         free()
+        left, t1 = [m for m in a.llms if not list_file(a, key, m).exists()], time.time()
+        while left:
+            ready = [m for m in left if key == "coco/c1" or (C.feature_dir(a.activations, m, key) / "meta.json").exists()]
+            for repo in ready:
+                t0, x = time.time(), features_of(a, repo, key)
+                assert len(x) == len(masks.texts(key))
+                save(C.lists_for((x[:, i] for i in range(x.shape[1])), masks(key)), list_file(a, key, repo))
+                log(f"{repo} {key}: lists {tuple(x.shape)}, {time.time() - t0:.0f}s")
+                del x
+                free()
+            left = [m for m in left if m not in ready]
+            if left and not ready:
+                assert time.time() - t1 < a.wait, f"{key}: no features of {left}"
+                time.sleep(20)
 
 
 # ---------------------------------------------------------------- LLMs
-
-
-def stage_coco(a, masks) -> None:
-    key = "coco/c1"
-    for repo in [*R36.CORE_LLMS, *C.EXTRA]:
-        out = list_file(a, key, repo)
-        if out.exists():
-            continue
-        x = torch.load(a.activations / repo.replace("/", "__") / "coco_eval_5captions" / "features_c0.pt", map_location="cpu", mmap=True)
-        x = x["features"] if isinstance(x, dict) else x
-        save(C.lists_for((x[: a.limit, i] for i in range(x.shape[1])), masks(key)), out)
-        log(f"{repo} {key}: stored features {tuple(x.shape)}")
-        del x
-        free()
-
-
-def stage_llm(a, masks) -> None:
-    for repo in a.llms:
-        sets = [k for k in a.sets if k != "coco/c1" and (repo not in C.EXTRA or k in C.DISJOINT)]
-        keep = {k for k in sets if a.limit is None and repo not in C.EXTRA and k not in C.FIRST}
-        todo = [k for k in sets if not list_file(a, k, repo).exists() or (k in keep and not (C.feature_dir(a.activations, repo, k) / "features.pt").exists())]
-        if not todo:
-            continue
-        t0 = time.time()
-        model, tok = R36.load_llm(repo)
-        log(f"{repo}: loaded, {time.time() - t0:.0f}s")
-        for key in todo:
-            t0 = time.time()
-            layers = R36.llm_layers(model, tok, masks.texts(key), a.tokens)
-            t1 = time.time()
-            save(C.lists_for(layers, masks(key)), list_file(a, key, repo))
-            t2 = time.time()
-            if key in keep:
-                store(a, repo, key, layers, "features", {"pool": "mean over tokens"})
-            log(f"{repo} {key}: forward {t1 - t0:.0f}s, lists {t2 - t1:.0f}s, features saved {time.time() - t2:.0f}s")
-            del layers
-            free()
-        del model, tok
-        free()
-        drop_weights(repo)
 
 
 def stage_feats(a, masks) -> None:
@@ -283,10 +269,12 @@ def main() -> None:
     p.add_argument("stages")
     for x in ("e1", "exp016", "exp034", "exp029", "exp046", "vectors", "lists", "out"):
         p.add_argument(f"--{x}", type=Path, required=True)
+    p.add_argument("--tags", type=Path, required=True, help="nouns per caption (tag.py)")
+    p.add_argument("--wait", type=int, default=7200)
     p.add_argument("--activations", type=Path, default=Path("/workspace/activations"))
     p.add_argument("--raw", type=Path, default=Path("/root/raw"))
     p.add_argument("--sets", type=lambda s: s.split(","), default=C.SETS)
-    p.add_argument("--llms", type=lambda s: s.split(","), default=R36.CORE_LLMS)
+    p.add_argument("--llms", type=lambda s: s.split(","), default=[*R36.CORE_LLMS, *C.EXTRA])
     p.add_argument("--tokens", type=int, default=5000)
     p.add_argument("--batch", type=int, default=64)
     p.add_argument("--workers", type=int, default=8)
@@ -297,7 +285,7 @@ def main() -> None:
     masks = Masks(a)
     for s in a.stages.split(","):
         log(f"=== {s}")
-        {"dinov3": stage_dinov3, "embed": stage_embed, "lexical": stage_lexical, "coco": stage_coco, "llm": stage_llm, "feats": stage_feats}[s](a, masks)
+        {"dinov3": stage_dinov3, "embed": stage_embed, "feats": stage_feats, "lists": stage_lists}[s](a, masks)
 
 
 if __name__ == "__main__":

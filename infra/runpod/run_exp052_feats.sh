@@ -13,7 +13,7 @@ mkdir -p "$HF_HUB_CACHE"
 echo "code $(git rev-parse HEAD), $LLMS"
 timeout "${MAXTIME:-4h}" uv run --no-sync python experiments/exp-052-word-disjoint/extract.py feats \
   --e1 "$RES/exp-036-regime-ladder" --exp029 "$RES/exp-029-ood-word-vectors" --exp046 "$RES/exp-046-unimodal" --vectors /root/vectors \
-  --exp016 "$RES/exp-016-positive-controls" --exp034 "$RES/exp-034-coco-replication" --out "$OUT/feats" --lists "$OUT/lists" \
+  --exp016 "$RES/exp-016-positive-controls" --exp034 "$RES/exp-034-coco-replication" --tags "$OUT/tags" --out "$OUT/feats" --lists "$OUT/lists" \
   --llms "$LLMS" --tokens "${TOKENS:-3000}"
 echo "job exit status: $?"
 GRACE=${GRACE:-900}

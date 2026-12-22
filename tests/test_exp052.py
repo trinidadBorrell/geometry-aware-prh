@@ -1,5 +1,6 @@
-"""exp-052: restricted neighbours with ties, the shared-permutation scorer against exp-040's, first sentences, cluster split."""
+"""exp-052: restricted neighbours with ties, the shared-permutation scorer against exp-040's, noun-disjoint candidates, cluster split."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -30,7 +31,8 @@ def test_knn_within_brute_force():
         assert got[i].tolist() == c[s[i, c].argsort(descending=True)][:100].tolist()
 
 
-def test_scores_equal_exp040():
+def test_scores_equal_exp040(monkeypatch):
+    monkeypatch.setattr(C, "MIN_CANDIDATES", 1)  # exp-040 counts every caption
     R40 = C.R36._module("exp040", X / "exp-040-beyond-words" / "beyond_words.py")
     n, g = 500, torch.Generator().manual_seed(1)
     z = torch.randn(n, 10, generator=g)
@@ -51,15 +53,31 @@ def test_scores_equal_exp040():
             assert torch.allclose(items.cpu(), torch.from_numpy(want[r][k]["items"]).float(), atol=1e-3)
 
 
-@pytest.mark.parametrize("text, want", [
-    ("A view of Jackson Square in St. Louis. It is night.", "A view of Jackson Square in St. Louis."),
-    ("Outdoors, daytime. A cat sits on a wall. It sleeps.", "Outdoors, daytime. A cat sits on a wall."),
-    ('A sign reading "Daily News." The letters are large.', 'A sign reading "Daily News."'),
-    ("The former U.S. President Bill Clinton stands here. He waves.", "The former U.S. President Bill Clinton stands here."),
-    ("no end", "no end"),
-])  # fmt: skip
-def test_first_sentence(text, want):
-    assert C.first_sentence(text) == want
+def test_noun_candidates_and_generic_nouns(tmp_path):
+    caps = [["view", "cat"], ["view", "dog"], ["view", "cat", "sofa"], ["view", "tree"], ["paris"]]
+    for i in range(2):  # two interleaved parts, as tag.py writes them
+        (tmp_path / f"x_y_{i}of2.json").write_text(json.dumps([{"NOUN": c, "PROPN": []} for c in caps[i::2]]))
+    C.GENERIC["test"], C.GENERIC["strict"] = 0.8, 1.01
+    m, strict = (C.allowed_for("x/y", ["t"] * 5, c, tmp_path) for c in ("test", "strict"))
+    assert C.noun_sets(tmp_path, "x/y", 0.8)[1] == ["view"]
+    assert m[0].tolist() == [False, True, False, True, True] and torch.equal(m, m.T) and not m.diagonal().any()
+    assert strict[0].tolist() == [False, False, False, False, True]
+
+
+def test_captions_with_few_candidates_do_not_count():
+    n = 300
+    m = ~torch.eye(n, dtype=torch.bool, device=DEV)
+    m[:50, 60:] = False  # 59 candidates: too few at k = 10, where 100 are needed
+    ok = C.enough(m)
+    assert ok[0].tolist() == [False] * 50 + [True] * 250 and int(ok[1].sum()) == 250
+    x = F.normalize(torch.randn(n, 8), dim=-1).to(DEV)
+    idx, r = C.knn_within(x, m)[None].short(), C.ranks_of(x @ x.T, m)
+    idx[0, :50] = 0  # broken lists of captions that must not matter
+    assert float(C.grids(idx, r, ok)[0, 0]) == pytest.approx(1.0)
+
+
+def test_function_words_removed():
+    assert C.without_function_words(["A cat on the sofa.", "of the"]) == ["cat sofa", "of the"]
 
 
 def test_cluster_split_equals_mean_replacement():

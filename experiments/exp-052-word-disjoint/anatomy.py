@@ -69,7 +69,7 @@ def main() -> None:
     for x in ("e1", "exp029", "exp046", "vectors", "out"):
         p.add_argument(f"--{x}", type=Path, required=True)
     p.add_argument("--activations", type=Path, default=Path("/workspace/activations"))
-    p.add_argument("--sets", type=lambda s: s.split(","), default=[k for k in C.SETS if k not in C.FIRST])
+    p.add_argument("--sets", type=lambda s: s.split(","), default=C.SETS)
     a = p.parse_args()
     (a.out / "anatomy").mkdir(parents=True, exist_ok=True)
     cell, tie = cells(a.e1), C.SC.TIE_SEED

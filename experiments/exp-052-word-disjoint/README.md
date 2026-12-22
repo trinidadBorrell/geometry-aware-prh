@@ -1,6 +1,6 @@
-# exp-052: alignment between captions that share no word, on every caption set; DINOv3 and Qwen3-Embedding
+# exp-052: alignment between captions that share no word or no noun, on every caption set; DINOv3 and Qwen3-Embedding
 
-Rules below were written on 2026-12-22, before any score of this experiment.
+Rules written on 2026-12-22 before any score of this experiment. The long caption sets first used the first sentence of each description; on the PI's decision this was replaced the same day by noun-disjoint candidates on the full descriptions, before any first-sentence score was computed.
 
 ## Why
 
@@ -11,37 +11,50 @@ The person (or model) who wrote a caption had already looked at the image and na
 
 Earlier word-disjoint scores (exp-040, exp-046) cover COCO and short Wikipedia captions, and the capability trend was only fitted on all captions.
 
-## Data
+## Data and candidate rules
 
-| Set | n | Word-disjoint pairs | Candidates per caption: min, 5%, median |
-|---|---:|---:|---|
-| Wikipedia, short (`wit/orig`) | 10,240 | .979 | 8,121 / 9,599 / 10,088 |
-| COCO caption 1 (`coco/c1`) | 5,000 | .889 | 2,893 / 3,861 / 4,509 |
-| DOCCI, first sentence (`docci/ds1`, median 18 words) | 10,240 | .322 | 677 / 1,268 / 2,224 |
-| Wikipedia, generated, first sentence (`wit/gs1`, 21 words) | 10,240 | .237 | 139 / 497 / 2,226 |
-| DOCCI, full; Wikipedia, generated, full | 10,240 | .004; .000 | not possible: many captions have no candidate |
+A rule decides which captions may be neighbours of a caption. The same candidates are used for the captions and for their images: a caption that is excluded for item i is excluded together with its image, on both sides. No item leaves the set; each one keeps its own candidates.
 
-- Two full descriptions almost always share a content word, so the word-disjoint score uses the first sentence of each description (same images). It ends at the first sentence end that is not an abbreviation or an initial and leaves at least five words. The first sentence is also scored without the restriction, so a change of text and a change of candidates are not confused.
-- Shared content word: a common Porter stem after removing sklearn's English stop words (exp-040).
+- `all`: every other caption.
+- `disjoint` (short sets): no shared content word, a common Porter stem after removing sklearn's English stop words (exp-040). Function words never exclude a caption.
+- `noun` (all sets): no shared noun. Lemmas of common and proper nouns (spaCy en_core_web_sm, `tag.py`). Nouns in at least 20% of a set's captions do not count, because on the long generated descriptions every pair shares one (*image* .94, *lighting* .86, *background* .79). No noun is that frequent on the short sets, so there the rule is strict; on DOCCI it exempts 17 nouns (*view*, *side*, *right*, ..., also *tree*, *sky*, *wall*, *grass*), on the generated descriptions 93.
+- `noun10`: the same with 10%. `nounall` (DOCCI): no exemption.
+
+| Set | rule | pairs left | candidates per caption: min, 5%, median | captions with >= 100 | >= 1,000 |
+|---|---|---:|---|---:|---:|
+| Wikipedia, short (`wit/orig`, n = 10,240) | disjoint | .979 | 8,121 / 9,599 / 10,088 | 1 | 1 |
+| | noun | .985 | 8,814 / 9,772 / 10,148 | 1 | 1 |
+| COCO caption 1 (`coco/c1`, 5,000) | disjoint | .889 | 2,893 / 3,861 / 4,509 | 1 | 1 |
+| | noun | .925 | 3,485 / 4,079 / 4,700 | 1 | 1 |
+| DOCCI, full (`docci/dfull`, 10,240) | disjoint | .004 | impossible | | |
+| | nounall | .043 | 6 / 49 / 236 | .801 | .096 |
+| | noun | .458 | 889 / 2,533 / 4,598 | 1 | 1 |
+| | noun10 | .695 | 3,129 / 5,194 / 7,143 | 1 | 1 |
+| Wikipedia, generated, full (`wit/gfull`, 10,240) | disjoint, nounall | .000 | impossible | | |
+| | noun | .088 | 82 / 305 / 796 | .999 | .325 |
+| | noun10 | .311 | 793 / 1,929 / 3,121 | 1 | 1 |
+
+- An item counts at k only if it has at least 10 k candidates, so chance agreement is at most .1. At k = 100 `noun` therefore covers a third of the generated descriptions, and `noun10` is the rule to read there.
+- Noun-disjoint captions can still share verbs, adjectives, function words and exempt nouns, so word counts need not fall to zero. They stay the baseline within the condition, and what LLMs add to them is the readout.
 
 ## Models
 
-- LLMs: the ten of E1 on all sets; nine more (exp-046's panel of 19) on the four sets with word-disjoint scores. Intact captions only. The ten LLMs' features on the three full sets are stored on the volume (`activations/<model>/<dataset>_eval_<set>/`); for the first sentences and the nine extra LLMs only the 100 nearest neighbours per layer are kept.
-- Word-level: counts, TF-IDF, five sets of word vectors, each unweighted and weighted (exp-046).
+- LLMs: 19 (exp-046's panel; the ten of E1 are the headline) on all sets and rules. Intact captions only. Features on the three full sets are stored on the volume (`activations/<model>/<dataset>_eval_<set>/`); COCO's are exp-039's.
+- Word-level: counts, TF-IDF, five sets of word vectors, each unweighted and weighted (exp-046). Every one also without function words (`_nofw`): do they hold the unweighted representations back where captions share no content word? LLM states average over all tokens, so this has no LLM version without new forward passes.
 - Vision: E1's five and DINOv3 ViT-H+/16. Headline means stay over the four of E1 trained without captions, because the shuffled controls exist only for them; DINOv3 is reported separately.
 - Qwen3-Embedding-8B, documents without an instruction. Main readout: its own output (final layer, last token), one text layer. Its pooling was fixed in training, so no pooling is chosen here. Also the last token and the mean over tokens at every layer, to compare poolings within one model.
 
 ## Score
 
-Calibrated mutual k-NN as everywhere: maximum over layer pairs minus the mean of the same maximum under random pairings (50). In the word-disjoint condition both the caption's and the image's neighbours are taken among the captions without a shared word; under a random pairing the candidate sets stay with the captions. k = 10 is primary, k = 100 is reported (on `wit/gs1` some captions have only 139 candidates, so k = 100 says little there). CKA has no word-disjoint version and is computed only for the new models.
+Calibrated mutual k-NN as everywhere: maximum over layer pairs minus the mean of the same maximum under random pairings (50). Under a candidate rule both the caption's and the image's neighbours are taken among the candidates; under a random pairing the candidate sets stay with the captions. k = 10 is primary, k = 100 is reported. CKA has no version with candidate rules and is computed only for the new models.
 
 ## Readouts, fixed now
 
 1. **Level.** Per set and condition, mean over the four vision models: counts, TF-IDF, median of the word vectors (unweighted, weighted), LLMs, Qwen3-Embedding. LLM minus counts and minus the medians: t interval over the five LLM families (exp-045).
-2. **Trend with scale.** 19 LLMs, slope of alignment on HellaSwag accuracy within families (exp-037: bootstrap interval, permutation p), for all captions and for word-disjoint captions of the same set, k = 10 and 100. The other three benchmarks are reported. Also larger minus smaller LLM per family.
-   - If the trend is about words, it disappears among word-disjoint captions.
+2. **Trend with scale.** 19 LLMs, slope of alignment on HellaSwag accuracy within families (exp-037: bootstrap interval, permutation p), for all captions, word-disjoint (short sets) and noun-disjoint captions, k = 10 and 100. The other three benchmarks are reported. Also larger minus smaller LLM per family.
+   - If the trend is about shared words, it disappears among disjoint captions.
    - If it remains there on the four sets, the LLMs' growing alignment includes learned alignment.
-   - Slopes in the two conditions are on different candidate sets, so their ratio is not a share.
+   - Slopes under different rules are on different candidate sets, so their ratio is not a share.
 3. **DINOv3 and Qwen3-Embedding:** do the orderings of E1 hold? Holding means LLMs above counts on all four of E1's sets for DINOv3, and Qwen3-Embedding above counts on all of them.
 4. **Anatomy on the three other sets** (exp-049, exp-050; descriptive): ranks of neighbours, 20 and 80 visual clusters, hubs, mixing with word counts, and the pair accounting by shared words. The shuffled rung is left out because there are no shuffled features.
 
@@ -58,4 +71,4 @@ Calibrated mutual k-NN as everywhere: maximum over layer pairs minus the mean of
 
 ## Run
 
-Two GPU pods in EU-RO-1 at the same time (approved by the PI): `infra/runpod/run_exp052.sh` with `ROLE=a` (DINOv3, Qwen3-Embedding, word-level, nine extra LLMs) and `ROLE=b` (ten LLMs, then scores and anatomy).
+Five GPU pods in EU-RO-1 at the same time (approved by the PI): features with `run_exp052.sh` (first two pods) and `run_exp052_feats.sh`, then lists and scores split by caption set with `run_exp052_score.sh`. Nouns: `tag.py`, `candidates.py` (local).

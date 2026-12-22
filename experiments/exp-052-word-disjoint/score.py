@@ -1,10 +1,9 @@
 """exp-052 stage 2 (GPU): calibrated alignment from the lists and features of `extract.py`.
 
 - `knn`: every representation against six vision models, k = 10 and 100, for each caption set and condition (`all`
-  candidates; `disjoint`: only captions without a shared content stem, the vision model's neighbours restricted in the
-  same way). Score = maximum over layer pairs minus the mean of the same maximum over random pairings.
+  candidates; `disjoint`, `noun`, ..: see common.CONDS; the vision model's neighbours are restricted in the same way). Score = maximum over layer pairs minus the mean of the same maximum over random pairings.
   Writes knn/<set>_<condition>_<vision>.npz (grids, nulls per text layer, per-item overlaps at the best cells),
-  knn.jsonl, and top10/ (ten nearest neighbours at the best cells, for the pair accounting).
+  rows/*.jsonl, and top10/ (ten nearest neighbours at the best cells, for the pair accounting).
 - `cka`: linear CKA for the pairs E1 does not have (DINOv3; Qwen3-Embedding's own output), all candidates only.
 Both compare what E1 (exp-036) and exp-046 stored for the same pairs; differences go to checks.jsonl.
 
@@ -31,11 +30,15 @@ def load_lists(a, key: str, cond: str) -> dict:
     for f in sorted(d.glob("*.pt")):
         z = torch.load(f, weights_only=True)
         if f.stem == "lexical":
-            out |= {f"lexical/{r}": v[cond] for r, v in z.items()}
+            out |= {f"lexical/{r}": v[cond] for r, v in z.items() if cond in v}
         elif f.stem == "qwen3emb":
-            out |= {f"qwen3emb/{r}": v[cond] for r, v in z.items()}
+            out |= {f"qwen3emb/{r}": v[cond] for r, v in z.items() if cond in v}
         else:
             out[f"llm/{f.stem.replace('__', '/')}"] = z[cond]
+    extra = a.pooling / key.replace("/", "_") / "qwen3emb.pt" if a.pooling else None
+    if cond == "all" and extra and extra.exists():  # the embedding model's other poolings, every candidate only
+        z = torch.load(extra, weights_only=True)
+        out |= {f"qwen3emb/{r}": z[r]["all"] for r in ("last", "mean")}
     return out
 
 
@@ -59,18 +62,18 @@ def check(a, st: dict, key, cond, v, rep, m, score) -> None:
     s = st.get((key, cond, v, rep, m))
     if s is None or a.limit:
         return
-    C.append(a.out / "checks.jsonl", [{"set": key, "condition": cond, "vision": v, "rep": rep, "measure": m, "score": score, "stored": s}])
+    C.append(a.out / f"checks-{key.replace('/', '_')}-{v}.jsonl", [{"set": key, "condition": cond, "vision": v, "rep": rep, "measure": m, "score": score, "stored": s}])
     if abs(score - s) > 0.004:
         log(f"CHECK: {key} {cond} {v} {rep} {m}: {score:.4f}, stored {s:.4f}")
 
 
 @torch.no_grad()
 def stage_knn(a) -> None:
-    st, path = stored(a), a.out / "knn.jsonl"
-    have = {(r["set"], r["condition"], r["vision"]) for r in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
+    st, path = stored(a), lambda *k: a.out / "rows" / f"{'_'.join(k).replace('/', '_')}.jsonl"
+    (a.out / "rows").mkdir(parents=True, exist_ok=True)
     for key in a.sets:
-        for cond in ["all", "disjoint"] if key in C.DISJOINT else ["all"]:
-            todo = [v for v in a.vision if (key, cond, v) not in have]
+        for cond in [c for c in C.CONDS[key] if a.conds is None or c in a.conds]:
+            todo = [v for v in a.vision if not path(key, cond, v).exists()]
             if not todo:
                 continue
             reps = load_lists(a, key, cond)
@@ -79,8 +82,9 @@ def stage_knn(a) -> None:
                 spans[r] = (s, s + len(reps[r]))
                 s += len(reps[r])
             idx = torch.cat([reps[r] for r in names]).cuda()
-            allowed = C.allowed_for(key, C.texts_of(a.e1, key, a.limit), cond).cuda()
-            log(f"{key} {cond}: {len(names)} representations, {len(idx)} layers, candidates min {int(allowed.sum(1).min())}")
+            allowed = C.allowed_for(key, C.texts_of(a.e1, key, a.limit), cond, a.tags).cuda()
+            valid = C.enough(allowed)
+            log(f"{key} {cond}: {len(names)} representations, {len(idx)} layers, candidates min {int(allowed.sum(1).min())}, captions counted {valid.sum(1).tolist()}")
             for v in todo:
                 t0 = time.time()
                 vis = [x.cuda() for x in C.vision_layers(a.e1, a.activations, v, key.split("/")[0], a.limit)[0]]
@@ -92,7 +96,7 @@ def stage_knn(a) -> None:
                         g, nl = res["grid"][j, lo:hi], res["null"][:, j, lo:hi].max(1).values
                         t, vi = divmod(int(g.argmax()), g.shape[1])
                         rows.append({"set": key, "condition": cond, "vision": v, "rep": r, "k": k, "raw": float(g.max()), "null": float(nl.mean()),
-                                     "null_sd": float(nl.std()), "cell": [t, vi], "layers": hi - lo, "n": idx.shape[1]})  # fmt: skip
+                                     "null_sd": float(nl.std()), "cell": [t, vi], "layers": hi - lo, "n": idx.shape[1], "counted": int(valid[j].sum())})  # fmt: skip
                         items[f"{r}|{k}"] = C.overlaps(idx[lo + t], ranks[vi], k).half().cpu().numpy()
                         check(a, st, key, cond, v, r, f"knn{k}", rows[-1]["raw"] - rows[-1]["null"])
                         if k == 10:
@@ -101,10 +105,10 @@ def stage_knn(a) -> None:
                 name = f"{key.replace('/', '_')}_{cond}_{v}.npz"
                 for d in ("knn", "top10"):
                     (a.out / d).mkdir(parents=True, exist_ok=True)
-                np.savez_compressed(a.out / "knn" / name, grid=res["grid"].numpy(), null=res["null"].numpy().astype(np.float32),
+                np.savez_compressed(a.out / "knn" / name, counted=valid.cpu().numpy(), grid=res["grid"].numpy(), null=res["null"].numpy().astype(np.float32),
                                     names=np.array(names), spans=np.array(list(spans.values())), **{f"items|{q}": x for q, x in items.items()})  # fmt: skip
                 np.savez_compressed(a.out / "top10" / name, vision=vtop, **top)
-                C.append(path, rows)
+                C.append(path(key, cond, v), rows)
                 best = {r["rep"]: r["raw"] - r["null"] for r in rows if r["k"] == 10}
                 llm = [x for q, x in best.items() if q.startswith("llm/")]
                 log(f"  {v}: counts {best.get('lexical/counts', 0):.4f}, TF-IDF {best.get('lexical/tfidf_wt', 0):.4f}, LLMs {np.median(llm) if llm else 0:.4f}, "
@@ -134,7 +138,7 @@ def stage_cka(a) -> None:
     st, path = stored(a), a.out / "cka.jsonl"
     have = {(r["set"], r["vision"], r["rep"]) for r in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
     d = None
-    for key in [k for k in a.sets if k not in C.FIRST]:
+    for key in a.sets:
         texts = C.texts_of(a.e1, key, a.limit)
         targets = {v: SC.Target.build(v, C.vision_layers(a.e1, a.activations, v, key.split("/")[0], a.limit)[0], range(7), "cuda", grams=True)
                    for v in ("dinov3h", "dinov2g")}  # fmt: skip
@@ -191,6 +195,9 @@ def main() -> None:
     p.add_argument("--activations", type=Path, default=Path("/workspace/activations"))
     p.add_argument("--sets", type=lambda s: s.split(","), default=C.SETS)
     p.add_argument("--vision", type=lambda s: s.split(","), default=C.VISION)
+    p.add_argument("--tags", type=Path, required=True)
+    p.add_argument("--conds", type=lambda s: s.split(","), default=None)
+    p.add_argument("--pooling", type=Path, default=None, help="lists of the embedding model's other poolings")
     p.add_argument("--perms", type=int, default=50)
     p.add_argument("--cka_perms", type=int, default=20)
     p.add_argument("--limit", type=int, default=None)

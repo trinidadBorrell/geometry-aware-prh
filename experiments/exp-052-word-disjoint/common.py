@@ -1,4 +1,4 @@
-"""exp-052: caption sets, word-disjoint candidates, neighbour lists and the shared-permutation scorer."""
+"""exp-052: caption sets, word- and noun-disjoint candidates, neighbour lists and the shared-permutation scorer."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -18,9 +19,13 @@ import run as R36  # noqa: E402
 import scorer as SC  # noqa: E402
 
 KS = (10, 100)
-SETS = ["wit/orig", "coco/c1", "docci/dfull", "wit/gfull", "docci/ds1", "wit/gs1"]
-DISJOINT = ["wit/orig", "coco/c1", "docci/ds1", "wit/gs1"]  # almost every pair of long descriptions shares a word
-FIRST = {"docci/ds1": "docci/dfull", "wit/gs1": "wit/gfull"}  # first sentence of the long description
+SETS = ["wit/orig", "coco/c1", "docci/dfull", "wit/gfull"]
+# Candidate neighbours. all: every other caption; disjoint: no shared content stem (exp-040); noun: no shared noun, except
+# nouns in at least 20% of the set's captions (noun10: 10%; nounall: no exception).
+CONDS = {"wit/orig": ["all", "disjoint", "noun"], "coco/c1": ["all", "disjoint", "noun"],
+         "docci/dfull": ["all", "noun", "noun10", "nounall"], "wit/gfull": ["all", "noun", "noun10"]}  # fmt: skip
+GENERIC = {"noun": 0.2, "noun10": 0.1, "nounall": 1.01}
+MIN_CANDIDATES = 10  # a caption counts at k only with at least 10 k candidates, so chance is at most .1
 EXTRA = ["bigscience/bloomz-560m", "bigscience/bloomz-1b1", "bigscience/bloomz-3b", "Qwen/Qwen2.5-0.5B", "Qwen/Qwen2.5-3B",
          "unsloth/Llama-3.2-1B", "huggyllama/llama-7b", "openlm-research/open_llama_13b", "huggyllama/llama-13b"]  # fmt: skip
 VISION = [*R36.PREP.VISION, "dinov3h"]
@@ -30,33 +35,50 @@ log = R36.log
 
 # ---------------------------------------------------------------- captions
 
-SPLIT = re.compile(r"""(?<=[.!?])["'”’)\]]*\s+""")
-ABBREV = re.compile(r"(?:\b(?:St|Mr|Mrs|Ms|Dr|Jr|Sr|Mt|Ft|No|vs|Prof|Gen|Col|Lt|Capt|Rev|Sgt|Co|Inc|Ltd|approx|ca|c|v|i\.e|e\.g|a\.m|p\.m)|\b[A-Za-z])\.$")
-MIN_WORDS = 5
-
-
-def first_sentence(text: str) -> str:
-    """Text up to the first sentence end that is not an abbreviation or an initial and leaves at least MIN_WORDS words."""
-    text = " ".join(text.split())
-    for m in SPLIT.finditer(text):
-        head = text[: m.start()]
-        if len(head.split()) >= MIN_WORDS and not ABBREV.search(head):
-            return text[: m.end()].strip()
-    return text
-
-
 def texts_of(e1: Path, key: str, limit: int | None = None) -> list[str]:
-    ds, c = FIRST.get(key, key).split("/")
-    t = R36.captions(argparse.Namespace(data=e1 / "data"), ds, "eval")[c].tolist()[:limit]
-    return [first_sentence(x) for x in t] if key in FIRST else t
+    ds, c = key.split("/")
+    return R36.captions(argparse.Namespace(data=e1 / "data"), ds, "eval")[c].tolist()[:limit]
 
 
-def allowed_for(key: str, texts: list[str], cond: str) -> torch.Tensor:
-    """[n, n] bool on the CPU: may j be a neighbour of i? `all`: every other item; `disjoint`: no shared content stem."""
+def noun_sets(tags: Path, key: str, share: float) -> tuple[list[set], list[str]]:
+    """(nouns per caption without the generic ones, generic nouns). Lemmas of common and proper nouns (tag.py)."""
+    files = sorted(tags.glob(f"{key.replace('/', '_')}_*of*.json"), key=lambda f: int(f.stem.rsplit("_", 1)[1].split("of")[0]))
+    parts = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    assert files and len(parts) == int(files[0].stem.rsplit("of", 1)[1]), f"{key}: {len(files)} tag files"
+    sets = [set()] * sum(map(len, parts))
+    for i, p in enumerate(parts):
+        sets[i :: len(parts)] = [set(x["NOUN"]) | set(x["PROPN"]) for x in p]
+    df = Counter(w for s in sets for w in s)
+    generic = {w for w, c in df.items() if c >= share * len(sets)}
+    return [s - generic for s in sets], sorted(generic, key=lambda w: -df[w])
+
+
+def share_nothing(sets: list[set]) -> np.ndarray:
+    """[n, n] bool: items i and j have no element in common (False on the diagonal)."""
+    from sklearn.feature_extraction.text import CountVectorizer
+
+    b = CountVectorizer(analyzer=lambda s: s, binary=True, dtype=np.float32).fit_transform(sets)
+    m = (b @ b.T).toarray() == 0
+    np.fill_diagonal(m, False)
+    return m
+
+
+def allowed_for(key: str, texts: list[str], cond: str, tags: Path | None = None) -> torch.Tensor:
+    """[n, n] bool on the CPU: may j be a neighbour of i? Used for the captions and for their images alike."""
     if cond == "all":
         return ~torch.eye(len(texts), dtype=torch.bool)
+    if cond in GENERIC:
+        return torch.from_numpy(share_nothing(noun_sets(tags, key, GENERIC[cond])[0][: len(texts)]))
     R40 = R36._module("exp040", ROOT / "exp-040-beyond-words" / "beyond_words.py")
     return torch.from_numpy(R40.disjoint_mask(texts)[0])
+
+
+def without_function_words(texts: list[str]) -> list[str]:
+    """sklearn's English stop words removed; a caption with nothing else keeps its text."""
+    from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
+    out = [" ".join(w for w in re.findall(r"\b\w\w+\b", t.lower()) if w not in ENGLISH_STOP_WORDS) for t in texts]
+    return [o or t for o, t in zip(out, texts, strict=True)]
 
 
 # ---------------------------------------------------------------- neighbours
@@ -92,15 +114,22 @@ def lists_for(layers, masks: dict) -> dict:
 # ---------------------------------------------------------------- scores
 
 
+def enough(allowed: torch.Tensor) -> torch.Tensor:
+    """[2, n] bool: captions that count at each k."""
+    c = allowed.sum(1)
+    return torch.stack([c >= min(MIN_CANDIDATES * k, allowed.shape[0] - 1) for k in KS])
+
+
 @torch.no_grad()
-def grids(idx: torch.Tensor, ranks: torch.Tensor, chunk: int = 48) -> torch.Tensor:
-    """Mean overlap [2, L] of lists idx [L, n, 100] with one vision layer's ranks [n, n] (100 beyond the 100 nearest)."""
+def grids(idx: torch.Tensor, ranks: torch.Tensor, valid: torch.Tensor, chunk: int = 48) -> torch.Tensor:
+    """Mean overlap [2, L] of lists idx [L, n, 100] with one vision layer's ranks [n, n] (100 beyond the 100 nearest), over
+    the valid [2, n] captions."""
     L, n, k = idx.shape
     out = []
     for s in range(0, L, chunk):
         part = idx[s : s + chunk]
         r = ranks.gather(1, part.permute(1, 0, 2).reshape(n, -1).long()).view(n, len(part), k)
-        out.append(torch.stack([(r[:, :, :q] < q).sum((0, 2)) / (n * q) for q in KS]))
+        out.append(torch.stack([((r[:, :, :q] < q).sum(2) * v[:, None]).sum(0) / (v.sum().clamp(min=1) * q) for q, v in zip(KS, valid, strict=True)]))
     return torch.cat(out, 1).double()
 
 
@@ -117,13 +146,13 @@ def score_all(idx: torch.Tensor, vis: list, allowed: torch.Tensor, perms: int, s
     """Every text layer of every representation (idx [L, n, 100], concatenated) against one vision model.
     grid [2, L, Lv]; null [perms, 2, L]: per permutation and text layer, the maximum over vision layers. The null of a
     representation's maximum is the maximum of `null` over its layers."""
-    n = allowed.shape[0]
+    n, ok = allowed.shape[0], enough(allowed)
     sims = [u @ u.T for u in vis]
-    grid = torch.stack([grids(idx, ranks_of(s, allowed)) for s in sims], -1)
+    grid = torch.stack([grids(idx, ranks_of(s, allowed), ok) for s in sims], -1)
     gen, null = torch.Generator().manual_seed(seed), []
     for _ in range(perms):
         p = torch.randperm(n, generator=gen).to(allowed.device)
-        null.append(torch.stack([grids(idx, ranks_of(s, allowed, p)) for s in sims], -1).max(-1).values.cpu())
+        null.append(torch.stack([grids(idx, ranks_of(s, allowed, p), ok) for s in sims], -1).max(-1).values.cpu())
     return {"grid": grid.cpu(), "null": torch.stack(null)}
 
 
