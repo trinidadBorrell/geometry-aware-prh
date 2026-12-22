@@ -228,9 +228,10 @@ def run_set(a, key: str) -> None:
     wide = [c for c in conds if c == "free" or c in [f"tau{t:g}" for t in (a.taus or K100[key])]]  # also at k = 100, one draw
     runs = [(10, c, d) for c in conds for d in range(a.draws)] + [(100, c, 0) for c in wide]
 
-    # text lists, once per run
-    lists, spans, at = {r: [] for r in runs}, {}, 0
-    for rep, layers, sim_of, ties in sources(a, key, texts, j):
+    # text lists, once per run; allocated once, because joining many small tensors takes twice the memory
+    reps, spans, at = list(sources(a, key, texts, j)), {}, 0
+    lists = {(k, c, d): torch.empty(sum(r[1] for r in reps), n, k, dtype=torch.int16) for k, c, d in runs}
+    for rep, layers, sim_of, ties in reps:
         for i in range(layers):
             s = sim_of(i)
             for k, c, d in runs:
@@ -238,15 +239,13 @@ def run_set(a, key: str) -> None:
                     continue
                 near = nearest(s, pool[c, d], 100 if (100, c, d) in lists else k, ties).cpu()
                 if (100, c, d) in lists:
-                    lists[100, c, d].append(near)
-                lists[10, c, d].append(near[:, :10].clone())
+                    lists[100, c, d][at + i] = near
+                lists[10, c, d][at + i] = near[:, :10]
             del s
         spans[rep] = (at, at + layers)
         at += layers
         log(f"  lists {rep}: {time.time() - t0:.0f}s")
-    for r in runs:
-        lists[r] = torch.stack(lists[r])
-    del j
+    del j, reps
 
     perms = [torch.randperm(n, generator=torch.Generator().manual_seed(s)).to(a.device) for s in range(a.perms)]
     rows = []

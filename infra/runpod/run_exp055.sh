@@ -27,9 +27,9 @@ X() { timeout "${MAXTIME:-4h}" uv run --no-sync python experiments/exp-055-overl
   --exp046 $RES/exp-046-unimodal --exp052 $RES/exp-052-word-disjoint --vectors /root/vectors --prep $KEEP/prep "$@"; }
 mkdir -p /root/smoke && cp $RES/exp-052-word-disjoint/wikitext103_df.json "$OUT/" && cp "$OUT/wikitext103_df.json" /root/smoke/  # WikiText counts of every token, exp-052
 status=0
-echo "=== smoke"
+[ -n "${SKIP_SMOKE:-}" ] || { echo "=== smoke"
 X --out /root/smoke --limit 1500 --pool 150 --draws 2 --perms 3 --sets docci/dfull --taus 0.03,0.05 --vision dinov2g --llms Qwen/Qwen2.5-0.5B,Qwen/Qwen2.5-7B || status=1
-[ $status = 0 ] && { echo "=== check"; X --out "$OUT" --check --sets coco/c1,docci/dfull || status=1; }
+[ $status = 0 ] && { echo "=== check"; X --out "$OUT" --check --sets coco/c1,docci/dfull || status=1; }; }
 [ $status = 0 ] && { echo "=== run"; X --out "$OUT" --sets "${SETS:-docci/dfull,wit/gfull,coco/c1,wit/orig}" || status=1; }
 echo "job exit status: $status"
 mkdir -p "$KEEP/scores" && cp "$OUT"/*.jsonl "$OUT"/*.npz "$KEEP/scores/" && for f in "$OUT"/*.jsonl "$OUT"/*.npz; do cmp "$f" "$KEEP/scores/$(basename "$f")" || exit 1; done && kept=1 || kept=0
