@@ -1,12 +1,9 @@
-# exp-054: text embedding models of several sizes, with their base models
+# exp-054: text embedding models of several sizes
 
 **Status:** running 2026-12-22.
 
-**Question.** Does training to embed texts raise alignment with vision, at a fixed size and architecture? Within a family, does alignment
-rise with size and MTEB score, also among captions that share no word (or no noun)?
-
-Embedding models learn from pairs of related texts, LLMs from the next token. That is the closest test we have of the claim that two views
-of the same content help (Balestriero and LeCun 2026, arXiv 2610.39302).
+**Question.** Do text embedding models converge towards vision with size as LLMs do? At similar size, which align better? Where do they stand against
+word-level references, among all captions and among captions that share no word (or no noun)? How far do text representations agree with each other?
 
 ## Models
 
@@ -28,10 +25,13 @@ of the same content help (Balestriero and LeCun 2026, arXiv 2610.39302).
   must equal those of `score.py`.
 - **Readouts:** `own`: the documented embedding. `token` and `mean`: the embedding token, or the mean over the caption's tokens, at every layer,
   prepared like the LLMs; calibrated alignment takes the maximum over layers for the data and for each random pairing.
-- **Primary: embedding model minus its base model**, for each of the three sizes: `own` against the base model's `mean` (each model as it is meant to
-  be used here). Same readout on both sides (`token`, `mean`) as a check that the readout does not make the difference.
-- **Trend:** differences between sizes within Qwen3-Embedding and within Granite, with 95% intervals over images. Three sizes and one pair are too few
-  for a slope with a p-value, so none is reported. MTEB describes the models; pruning, distillation and data also differ between them.
+- **Trend:** one slope of calibrated alignment on log10 parameters within families, for 22 LLMs (the 19 and the three Qwen3 base models) and for the
+  embedding families with several sizes (Qwen3-Embedding, Granite). Embedding models have no HellaSwag score, so size is the common axis. 95% intervals
+  over images, models fixed; no p-values for five embedding models in two families.
+- **Similar size:** Qwen3-Embedding 0.6B, 4B, 8B against the mean of the LLMs with 0.4-0.7B, 2.9-4.1B and 6.5-8.5B parameters.
+- **Text against text:** calibrated alignment between all pairs of 22 LLMs, six embedding models and the word-level representations (`text.py`, `agree.py`).
+- **Changed on 2026-12-22, after the first scores were seen, at the PI's request:** the original primary contrast, embedding model minus its base model, was
+  dropped (`analyze.py` still computes it). Slope, similar-size and text-to-text comparisons above were defined then; they are descriptive.
 - **Prompts:** no instruction for captions, as the cards say for documents. EmbeddingGemma documents a document prompt: with it (`own`) and without (`plain`).
 - **Checks:** `own` against sentence-transformers' output (cosine > .999), tiny-model tests in `tests/test_exp054.py`.
 - **Caption data:** no card names COCO or Flickr30k captions, but Granite's says that part of its data is proprietary and Qwen's does not list its data.
@@ -41,3 +41,24 @@ of the same content help (Balestriero and LeCun 2026, arXiv 2610.39302).
 
 `infra/runpod/run_exp054.sh` on two pods: ROLE=a the 8B pair, ROLE=b the rest. Outputs: `/workspace/results/oddharak/exp-054-embedding-models/{a,b}/`;
 features under `/workspace/activations/<model>/` (own output of every model; all layers of the base models, about 20 GB).
+
+## Results
+
+`compare.py` (slope, similar size, word-level references), `agree.py` (text to text), figure and tables: `paper/make_figures.py fig_embedding`,
+`paper/make_exp054.py`. Mean of four vision models, mutual k-NN, k = 10, own output.
+
+| | short Wikipedia all / no word | COCO all / no word | DOCCI all / no noun | long Wikipedia all / no noun |
+|---|---|---|---|---|
+| slope per tenfold parameters, LLMs | .014 / .013 | .008 / .014 | .026 / .017 | .026 / .015 |
+| slope, embedding models | .012 / .011 | .007 / .014 | .027 / .024 | .023 / .031 |
+| embedding minus LLMs, 0.5-0.6B | +.004 / +.003 | +.041 / +.048 | +.056 / +.009 | +.004 / -.042 |
+| 3-4B | -.002 / -.003 | +.040 / +.045 | +.058 / +.010 | +.001 / -.028 |
+| 7-8B | -.000 / -.002 | +.039 / +.048 | +.059 / +.014 | +.002 / -.026 |
+
+- Slopes of embedding models lie inside the range of the LLM families in every case.
+- All six exceed every word-level reference on short Wikipedia, COCO and DOCCI, with and without shared words; on long descriptions TF-IDF exceeds three of
+  them, and without shared nouns the best word vectors exceed all six. With tokens averaged at the best layer, that deficit turns into a lead (+.006 to +.017).
+- LLM-LLM agreement (other family) .46 to .67, embedding-embedding .26 to .54, LLM-embedding .18 to .38. Among captions without a shared content word LLMs
+  still agree with word counts (COCO .17), embedding models do not (.01): only function words can produce this.
+- Agreement of LLMs with embedding models rises with LLM size on all sets and rules (.004 to .049 per tenfold parameters).
+- Checks: own output against sentence-transformers, cosine >= .9996; Qwen3-Embedding-8B within .0004 of exp-052; self-overlap of every representation is 1.
