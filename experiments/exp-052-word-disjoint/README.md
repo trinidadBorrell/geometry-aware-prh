@@ -92,6 +92,7 @@ Calibrated mutual 10-NN, mean over the four vision models trained without captio
 - **The trend with capability remains** under every rule (p < .001 at k = 10). On COCO at k = 100 it is weaker than among all captions (+.057 against +.135; HellaSwag p = .010, LogiQA 2 p = .117).
 - **Function words.** Without them counts rise on every set (COCO .051 to .076, long Wikipedia .109 to .169); the LLMs' lead over counts on COCO shrinks to +.006 [.000, .013]. Among short word-disjoint captions little changes (unweighted vectors gain .003 to .005); among noun-disjoint descriptions counts rise from .004 to .009 (DOCCI) and .039 to .077 (Wikipedia), below the LLMs' .080 and .146.
 - **DINOv3:** the orderings of E1 hold; LLMs exceed counts on all sets. **Qwen3-Embedding** exceeds counts on all sets and the mean LLM on all sets, but not on noun-disjoint long Wikipedia descriptions.
+- **CKA with DINOv3** (Wikipedia short, COCO, DOCCI, Wikipedia long): LLMs .288/.389/.525/.643, counts .070/.154/.133/.407, TF-IDF .134/.333/.293/.599, Qwen3-Embedding .313/.435/.553/.654. Every LLM exceeds counts and TF-IDF on every set.
 - **Strict noun rule on DOCCI** (80% of the captions count): LLMs .106, counts .011.
 - **Anatomy** and pairs: `anatomy/*.json`, `pairs/*.json`; the pattern of COCO holds on the other sets and is weakest against TF-IDF on long Wikipedia descriptions.
 - **Checks:** 885 scores stored by E1 and exp-046 come back within .0006.
