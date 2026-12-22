@@ -177,6 +177,22 @@ The **penalty** compares N items with P2 items in exactly the same bins and aver
   - Bag-of-words rungs: DiD = 0 by construction.
   - The other sets need S(N) LLM features (one GPU pass).
 
+### Check: replace one caption at a time (`one_at_a_time.py`, 2026-12-16, local, saved features; exploratory)
+
+The contrasts above replace all captions of a set at once, so each paraphrase searches its neighbours among paraphrases by the same LLM. Here only caption i is replaced; its neighbours are searched among the other images' P1. Same cells. Mean of five LLMs, mutual 10-NN, DINOv2 / CLIP:
+
+| set | P1 - P2, all | one | P2 - N, all | one | GloVe P1 - P2, all | one |
+|---|---|---|---|---|---|---|
+| swap_exact | +.044 / +.050 | +.014 / +.015 | -.027 / -.028 | -.003 / -.005 | +.018 / +.020 | +.039 / +.044 |
+| swap | +.037 / +.046 | +.007 / +.011 | -.022 / -.025 | +.001 / -.001 | +.020 / +.018 | +.026 / +.036 |
+| replace_obj (P1 - N: +.093 / +.089 all, +.078 / +.075 one) | +.018 / +.018 | +.001 / -.003 | +.075 / +.072 | +.077 / +.079 | +.017 / +.015 | +.019 / +.018 |
+
+- **"A paraphrase costs LLMs more than a false caption" does not survive.** The gap is about 0 on both swap sets. Intervals for P2 - N include 0 in both designs; the drop in P1 - P2 excludes 0 on both swap sets and both ViTs.
+- **Why:** with P1 and P2 captions pooled, 60% of a paraphrase's neighbours are paraphrases (50% expected; N: 49%).
+- **The order against GloVe reverses:** LLMs lose less under paraphrase than unweighted GloVe, not more.
+- **Still holds:** a replaced object costs about .08, and a swap costs little (+.010, interval includes 0).
+- **Not tested:** other people's captions (features only on the volume), weighted GloVe, word counts, CKA.
+
 ## Dataset check: SugarCrepe++ (2026-11-29, text only, local)
 
 **Data** ([HF `Aman-J/SugarCrepe_pp`](https://huggingface.co/datasets/Aman-J/SugarCrepe_pp), CC BY 4.0; copy in `data/external/sugarcrepe_pp/`, gitignored): COCO val2017 images; P1 the original COCO caption, P2 a paraphrase (Mistral-7B-Instruct, corrected by two experts), N SugarCrepe's hard negative.

@@ -1,6 +1,33 @@
 # exp-048: partial alignment (pilot, COCO caption 1)
 
-**Status: rules and code fixed 2026-12-19, before any score.** Rules: `../protocol-acl2027.md`, changelog of 2026-12-19.
+**Status: pilot run 2026-12-19** (commit `eb4af47`, one RTX PRO 4500, 17 min, about $0.21, terminated). Rules fixed
+before the scores: `../protocol-acl2027.md`, changelog of 2026-12-19. Results: `results/exp-048-partial-alignment/analysis/`
+(grids on the volume under `results/oddharak/exp-048-partial-alignment/grids`).
+
+## Results
+
+Calibrated partial scores, mean over ten LLMs and the four vision models trained without captions; floor = the best
+other word-level representation in the LLM's place; interval over five families, Holm over the main 12.
+
+| control | mutual 10-NN: LLM given control | floor max | LLM - floor max | p Holm | CKA: LLM - floor max | p Holm |
+|---|---:|---:|---:|---:|---:|---:|
+| counts | .073 | .089 (fastText wt) | -.016 [-.021, -.012] | .006 | -.018 [-.037, +.001] | .24 |
+| TF-IDF | .063 | .063 (fastText wt) | -.000 [-.004, +.004] | .90 | -.012 [-.035, +.010] | .40 |
+| GloVe | .066 | .077 (fastText wt) | -.011 [-.015, -.007] | .016 | -.017 [-.033, -.001] | .21 |
+| fastText | .059 | .062 (fastText wt) | -.003 [-.006, +.001] | .26 | -.017 [-.032, -.002] | .21 |
+| GloVe, weighted | .061 | .052 (fastText wt) | +.009 [+.006, +.013] | .018 | +.018 [+.005, +.031] | .12 |
+| fastText, weighted | .058 | .044 (TF-IDF) | +.013 [+.010, +.016] | .004 | +.021 [+.010, +.032] | .047 |
+
+Plain calibrated mutual 10-NN of the LLMs is .083; a control removes 12% to 30% of it.
+
+- **Given weighted fastText, the strongest word-level representation on COCO,** every LLM keeps more agreement with the
+  images (.050 to .064) than any other word-level representation does (at most .044, TF-IDF). For CKA, 9 of 10.
+- **Given any unweighted control,** the floor's maximum is weighted fastText itself, and it keeps more than the LLMs.
+  This repeats exp-043 (weighted fastText ahead of all ten LLMs on COCO) in partial form.
+- **Checks passed:** mutual 10-NN maxima equal exp-046 within .0002 (word-level exactly), CKA grids equal E1 and
+  exp-043 within .0002 (word-level within 1e-6), float64 cell checks.
+- **Not covered:** a floor that reads words the way an LLM does (the same LLM on shuffled words; no COCO features of it
+  are stored), the other three caption sets, intervals over images.
 
 **Question:** how much of an LLM's alignment with a vision model is left once a word-level representation Z of the same
 caption is accounted for? The paper's tables show which representation scores higher; this asks whether the LLM has

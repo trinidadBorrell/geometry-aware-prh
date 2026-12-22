@@ -58,8 +58,28 @@ Ten LLMs, DINOv2, mutual k-NN at k = 10. All numbers: `results/exp-047-objects-b
 - **Word classes (COCO-5k).** Full caption .103, nouns alone .107, without nouns .023 (as many random words removed: .056). Adding attributes to the nouns: -.007 [-.011, -.003].
   Removing attributes: -.003 [-.006, -.000]; removing verbs and prepositions: -.011 [-.016, -.005]. TF-IDF and word vectors behave alike.
 
-**Reading.** Alignment follows which objects a caption names. It does not show whether an LLM represents attributes or roles: the vision side or the measure may be blind to them.
+**Paraphrase P2 against false caption N, all items, ten LLMs** (`paraphrase.py`, `paraphrase.md`; above 0: the paraphrase aligns worse)
+
+| category | N - P2 | p (Holm) | P1 - P2 |
+|---|---|---:|---|
+| object replaced | -.067 [-.087, -.048] | .004 | -.001 [-.014, .012] |
+| attribute replaced | -.003 [-.023, .016] | .84 | .004 [-.014, .022] |
+| relation replaced | -.011 [-.027, .006] | .58 | -.002 [-.017, .014] |
+| attributes swapped | .008 [-.010, .026] | .84 | .014 [-.005, .033] |
+| roles swapped | -.011 [-.042, .020] | .84 | .003 [-.026, .032] |
+
+- **"A paraphrase costs more than a false caption" does not hold.** Both swap sets together: .004 [-.013, .020]. Over all items a paraphrase costs .004 [-.007, .015].
+- The older scoring (all captions replaced at once) still shows it for attribute swaps, .033 [.008, .057], but not for role swaps, -.012 [-.045, .022].
+- Word counts lose more under paraphrase than LLMs, by .016 [.003, .029]; TF-IDF loses nothing (-.003). Exploratory.
+- P1 and N means reproduce the first run within .0004.
+- **Why baselines differ** (`wording.py`, exploratory): word counts lose .022 [.015, .029] on the 44% of paraphrases that keep every content word, so the loss comes from the other words.
+  TF-IDF loses nothing there (.002) nor where a noun is replaced (-.005 [-.015, .005]). Tolerating paraphrases is what meaning predicts, but down-weighting common words is enough.
+- All captions replaced at once: paraphrases cost LLMs .016 to .037, baselines .009 to .029.
+
+**Correction (2026-12-16).** "No loss" is too strong for attributes and relations: together they cost .009 [.002, .016], 10/10 LLMs (pooled after seeing the scores). Swaps together: .008 [-.004, .020], inconclusive.
+
+**Reading.** Alignment follows first which objects a caption names; attributes and relations cost about an eighth as much. It does not show whether an LLM represents attributes or roles: the vision side or the measure may be blind to them.
 
 **Limits.** SugarCrepe++ attribute and relation edits may be visually smaller than object edits. Intervals are wide by design (image error x 1.5, 4 degrees of freedom).
 
-**Checks.** Caption 1 of COCO reproduces the stored scores of exp-036 within .0002 (Qwen2.5-1.5B, five vision models). Three RTX PRO 4500 pods, about 25 min each, about $1, terminated.
+**Checks.** Caption 1 of COCO reproduces the stored scores of exp-036 within .0002 (Qwen2.5-1.5B, five vision models). Three RTX PRO 4500 pods, about 25 min each, about $1, terminated. Paraphrases: one more pod, about 25 min, $0.30, terminated.
