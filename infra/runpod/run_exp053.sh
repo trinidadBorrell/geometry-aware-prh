@@ -19,9 +19,9 @@ echo "=== smoke"
 run kn,cka --out /root/smoke --limit 1500 --sets coco/c1 --llms Qwen/Qwen2.5-1.5B,Qwen/Qwen2.5-0.5B --perms 2 || status=1
 if [ $status = 0 ]; then
   echo "=== run"
-  if [ "$ROLE" = a ]; then run kn --sets docci/dfull,wit/gfull --out "$OUT" || status=1
+  if [ "$ROLE" = a ]; then run kn --sets docci/dfull --out "$OUT" && run kn --sets wit/gfull --out "$OUT" || status=1  # one process per set: 24 GB of RAM
   else
-    run kn --sets wit/orig,coco/c1 --out "$OUT" || status=1
+    run kn --sets wit/orig --out "$OUT" && run kn --sets coco/c1 --out "$OUT" || status=1
     run cka --out "$OUT" || status=1
   fi
 fi
