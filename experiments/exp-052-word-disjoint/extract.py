@@ -201,7 +201,7 @@ def stage_embed(a, masks) -> None:
 
 def stage_lexical(a, masks) -> None:
     R46 = R36._module("exp046_run", ROOT / "exp-046-unimodal" / "run.py")
-    d = SimpleNamespace(a=SimpleNamespace(prep=a.exp046, out=a.out, exp029=a.exp029, vectors=a.vectors), five=[], _lex=None)
+    d = SimpleNamespace(a=SimpleNamespace(prep=a.exp046, out=a.out, exp029=a.exp029, vectors=a.vectors), five=[masks.texts(k) for k in a.sets], _lex=None)
     for key in a.sets:
         if list_file(a, key, "lexical").exists():
             continue

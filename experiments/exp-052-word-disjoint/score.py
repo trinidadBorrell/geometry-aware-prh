@@ -158,7 +158,7 @@ def stage_cka(a) -> None:
             from types import SimpleNamespace
 
             R46 = R36._module("exp046_run", C.ROOT / "exp-046-unimodal" / "run.py")
-            d = SimpleNamespace(a=SimpleNamespace(prep=a.exp046, out=a.out, exp029=a.exp029, vectors=a.vectors), five=[], _lex=None)
+            d = SimpleNamespace(a=SimpleNamespace(prep=a.exp046, out=a.out, exp029=a.exp029, vectors=a.vectors), five=[C.texts_of(a.e1, k, a.limit) for k in a.sets], _lex=None)
         for r, x in R46.Data.lexical(d, texts).items():
             put(f"lexical/{r}", [x], ["dinov3h", *(["dinov2g"] if r == "tfidf_wt" else [])])
         load = lambda f: torch.load(f, map_location="cpu", mmap=True, weights_only=False)  # noqa: E731
