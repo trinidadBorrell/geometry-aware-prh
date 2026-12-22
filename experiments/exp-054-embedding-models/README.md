@@ -1,6 +1,6 @@
 # exp-054: text embedding models of several sizes, with their base models
 
-**Status:** prepared 2026-12-22, not run.
+**Status:** running 2026-12-22.
 
 **Question.** Does training to embed texts raise alignment with vision, at a fixed size and architecture? Within a family, does alignment
 rise with size and MTEB score, also among captions that share no word (or no noun)?
@@ -24,6 +24,8 @@ of the same content help (Balestriero and LeCun 2026, arXiv 2610.39302).
 ## Design (fixed before any score of the new models)
 
 - Caption sets, candidate rules, vision models, k = 10 and 100, 50 random pairings: as exp-052 (`score.py`). Linear CKA as exp-053, 20 pairings.
+- **k/N curve:** every readout at k/n from 0.1 to 10%, scored as in exp-053 (20 pairings) and saved in `kn.jsonl` for later use; its raw scores at k = 10 and 100
+  must equal those of `score.py`.
 - **Readouts:** `own`: the documented embedding. `token` and `mean`: the embedding token, or the mean over the caption's tokens, at every layer,
   prepared like the LLMs; calibrated alignment takes the maximum over layers for the data and for each random pairing.
 - **Primary: embedding model minus its base model**, for each of the three sizes: `own` against the base model's `mean` (each model as it is meant to

@@ -67,3 +67,12 @@ def test_prepared_equals_exp052():
     f = torch.randn(300, 3, 20)
     for a, b in zip(P.prepare(f)[0], E.prepared(f), strict=True):
         assert torch.equal(a, b.cpu())
+
+
+def test_deep_lists_start_with_exp052_lists():
+    if not torch.cuda.is_available():
+        pytest.skip("cuda")
+    m = {"all": ~torch.eye(400, dtype=torch.bool).cuda()}
+    x = [torch.randn(400, 8) for _ in range(2)]
+    deep = E.deep_lists(x, m, {"all": 250})["all"]
+    assert deep.shape == (2, 400, 250) and torch.equal(deep[:, :, :100], E.C.lists_for(x, m)["all"])

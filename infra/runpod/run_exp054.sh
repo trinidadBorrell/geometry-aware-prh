@@ -22,12 +22,12 @@ X() { py experiments/exp-054-embedding-models/extract.py "$@" --e1 $RES/exp-036-
 knn() { py experiments/exp-052-word-disjoint/score.py knn --e1 $RES/exp-036-regime-ladder --exp029 $RES/exp-029-ood-word-vectors --exp046 $RES/exp-046-unimodal --vectors /root --tags $E52/tags "$@"; }
 status=0
 echo "=== smoke"
-X lists --models "$SMOKE" --limit 300 --sets coco/c1,docci/dfull --lists /root/smoke/nn --out /root/smoke || status=1
-[ $status = 0 ] && { knn --limit 300 --sets coco/c1 --perms 2 --vision dinov2g --lists /root/smoke/nn --out /root/smoke || status=1; }
+X lists,kn --models "$SMOKE" --limit 1500 --perms 2 --sets coco/c1,docci/dfull --lists /root/smoke/nn --deep /root/smoke/deep --out /root/smoke || status=1
+[ $status = 0 ] && { knn --limit 1500 --sets coco/c1 --perms 2 --vision dinov2g --lists /root/smoke/nn --out /root/smoke || status=1; }
 if [ $status = 0 ]; then
   echo "=== run"
-  { X lists --models "$M" --lists /root/nn --out "$OUT" && knn --lists /root/nn --out "$OUT"; } || status=1
-  [ $status = 0 ] && { X cka --models "$M" --lists /root/nn --out "$OUT" || status=1; }
+  { X lists --models "$M" --lists /root/nn --deep /root/deep --out "$OUT" && knn --lists /root/nn --out "$OUT"; } || status=1
+  [ $status = 0 ] && { X kn,cka --models "$M" --lists /root/nn --deep /root/deep --out "$OUT" || status=1; }
 fi
 echo "job exit status: $status"
 if [ "$GRACE" -ge 0 ]; then

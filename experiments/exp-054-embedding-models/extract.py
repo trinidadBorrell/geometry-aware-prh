@@ -9,9 +9,10 @@
   `token` and `mean` get the LLMs' preparation (clamp at the 0.95 quantile over all layers, l2); `own` only l2, as documented.
   Before a model is used, its `own` output must match sentence-transformers' (cosine > .999 on 64 captions of the first set).
 - Stored: `own` for every model; `mean` at every layer for the base models. <activations>/<model>/<set>/ with meta files.
+- `kn`: mutual k-NN at exp-053's k/n (0.1 to 10%), from lists as deep as the largest k (<deep>), all models of a pod together; 20 pairings.
 - `cka`: linear CKA (exp-053's feature-space form) of `own`, and of the base models' `mean`, with six vision models.
 
-    python extract.py lists,cka --models <repo,..> --e1 .. --tags .. --activations .. --lists <dir> --out <dir>
+    python extract.py lists,kn,cka --models <repo,..> --e1 .. --tags .. --activations .. --lists <dir> --deep <dir> --out <dir>
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import argparse
 import gc
 import importlib.util
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -135,6 +137,24 @@ def store(a, repo: str, key: str, layers: list, name: str, pool: str) -> None:
          "dtype": "float16", "shape": list(h.shape), "layout": "[n, layer, d], l2-normalised", "pool": pool, "made_by": "exp-054 extract.py"}, indent=1))  # fmt: skip
 
 
+@torch.no_grad()
+def deep_lists(layers, masks: dict, depth: dict) -> dict:
+    """rule -> [L, n, depth] int16; the first 100 are exp-052's lists."""
+    out = {c: [] for c in masks}
+    for x in layers:
+        u = R36._dense_unit(x.float()).cuda()
+        for c, m in masks.items():
+            out[c].append(C.knn_within(u, m, depth[c]).short().cpu())
+    return {c: torch.stack(v) for c, v in out.items()}
+
+
+def drop_weights(repo: str) -> None:
+    """Container disk only (HF_HOME of the run script); the model is on the GPU by now."""
+    p = Path("/root/hf-scratch/hub") / f"models--{repo.replace('/', '--')}"
+    if p.exists():
+        shutil.rmtree(p, ignore_errors=True)
+
+
 def free() -> None:
     gc.collect()
     torch.cuda.empty_cache()
@@ -142,7 +162,7 @@ def free() -> None:
 
 def stage_lists(a) -> None:
     file = lambda key, repo, r: a.lists / key.replace("/", "_") / f"{repo.replace('/', '__')}@{r}.pt"  # noqa: E731
-    texts, masks = {k: C.texts_of(a.e1, k, a.limit) for k in a.sets}, {}
+    texts = {k: C.texts_of(a.e1, k, a.limit) for k in a.sets}
     for repo in a.models:
         todo = [k for k in a.sets if not file(k, repo, "all").with_suffix(".done").exists()]
         if not todo:
@@ -157,10 +177,12 @@ def stage_lists(a) -> None:
             log(f"{repo}: lowest cosine with sentence-transformers {low:.5f}")
             assert low > 0.999, repo
             free()
+        if not a.limit:
+            drop_weights(repo)
         for key in todo:
             t0 = time.time()
-            if not a.limit or key not in masks:
-                masks = {key: {c: C.allowed_for(key, texts[key], c, a.tags).cuda() for c in C.CONDS[key]}}
+            masks = {c: C.allowed_for(key, texts[key], c, a.tags).cuda() for c in C.CONDS[key]}
+            depth = {c: max([100, *R53.usable(m, R53.sizes(len(m)))[0]]) if c in R53.RULES[key] else 100 for c, m in masks.items()}
             f = states(model, tok, repo, texts[key], a.tokens, dense)
             if repo == GEMMA:
                 f["plain"] = f["own"]
@@ -174,12 +196,55 @@ def stage_lists(a) -> None:
                     layers, x = [y.half().cpu() for y in layers], None  # frees the states: the 8B models' take 6 GB
                     pool = {"own": "documented readout", "plain": "documented readout without the prompt", "mean": "mean over tokens; clamped at the 0.95 quantile"}[r]
                     store(a, repo, key, layers, "features" if r == "mean" else {"own": "features_emb", "plain": "features_emb_plain"}[r], pool)
-                save(C.lists_for(layers, masks[key]), file(key, repo, r))
-                x = layers = None
+                lists = deep_lists(layers, masks, depth)
+                save({c: v for c, v in lists.items() if c in R53.RULES[key]}, a.deep / file(key, repo, r).relative_to(a.lists))
+                save({c: v[:, :, :100].clone() for c, v in lists.items()}, file(key, repo, r))
+                x = layers = lists = None
                 free()
             file(key, repo, "all").with_suffix(".done").touch()  # score.py reads every .pt file
             log(f"{repo} {key}: states {t1 - t0:.0f}s, lists {time.time() - t1:.0f}s, GPU {torch.cuda.max_memory_allocated() / 2**30:.0f} GiB")
         del model, tok, dense
+        free()
+
+
+@torch.no_grad()
+def stage_kn(a) -> None:
+    """exp-053's `kn` scores, from the deep lists."""
+    path = a.out / "kn.jsonl"
+    done = {(r["set"], r["condition"]) for r in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
+    for key in a.sets:
+        texts, vis, names = C.texts_of(a.e1, key, a.limit), [], []
+        for v in C.VISION:
+            xs = [x.cuda() for x in C.vision_layers(a.e1, a.activations, v, key.split("/")[0], a.limit)[0]]
+            vis += xs
+            names += [v] * len(xs)
+        for c in [c for c in R53.RULES[key] if (key, c) not in done]:
+            t0, m, spans, parts, at = time.time(), C.allowed_for(key, texts, c, a.tags).cuda(), {}, [], 0
+            ks, valid = R53.usable(m, R53.sizes(len(m)))
+            for repo in a.models:
+                for f in sorted((a.deep / key.replace("/", "_")).glob(f"{repo.replace('/', '__')}@*.pt")):
+                    parts.append(torch.load(f, map_location="cpu", mmap=True)[c][:, :, : max(ks)])
+                    spans["llm/" + f.stem.replace("__", "/")] = (at, at + len(parts[-1]))
+                    at += len(parts[-1])
+            text = torch.cat(parts)
+            grid = R53.overlap(text, R53.vision_buckets(vis, m, ks), ks, valid).cpu()
+            gen, null = torch.Generator().manual_seed(0), []
+            for _ in range(a.perms):
+                p = torch.randperm(len(m), generator=gen).cuda()
+                null.append(R53.overlap(text, R53.vision_buckets(vis, m, ks, p), ks, valid).cpu())
+            null, rows = torch.stack(null), []
+            for rep, (lo, hi) in spans.items():
+                for v in C.VISION:
+                    cc = [i for i, q in enumerate(names) if q == v]
+                    for j, k in enumerate(ks):
+                        g, z = grid[j, lo:hi][:, cc], null[:, j, lo:hi][:, :, cc].flatten(1).max(1).values
+                        rows.append({"set": key, "condition": c, "vision": v, "rep": rep, "k": k, "frac": k / len(m), "raw": float(g.max()), "null": float(z.mean()),
+                                     "cell": list(divmod(int(g.argmax()), len(cc))), "layers": hi - lo, "n": len(m), "counted": int(valid[j].sum())})  # fmt: skip
+            C.append(path, rows)
+            log(f"k/n {key} {c}: k {ks}, {len(spans)} readouts, {at} layers, {time.time() - t0:.0f}s")
+            del text, parts
+            free()
+        del vis
         free()
 
 
@@ -216,7 +281,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("stages")
     p.add_argument("--models", type=lambda s: s.split(","), required=True)
-    for x in ("e1", "tags", "lists", "out"):
+    for x in ("e1", "tags", "lists", "deep", "out"):
         p.add_argument(f"--{x}", type=Path, required=True)
     p.add_argument("--activations", type=Path, default=Path("/workspace/activations"))
     p.add_argument("--sets", type=lambda s: s.split(","), default=C.SETS)
@@ -228,7 +293,7 @@ def main() -> None:
     a.out.mkdir(parents=True, exist_ok=True)
     for s in a.stages.split(","):
         log(f"=== {s}")
-        {"lists": stage_lists, "cka": stage_cka}[s](a)
+        {"lists": stage_lists, "kn": stage_kn, "cka": stage_cka}[s](a)
 
 
 if __name__ == "__main__":
