@@ -98,3 +98,13 @@ Calibrated mutual 10-NN, mean over the four vision models trained without captio
 - **Checks:** 885 scores stored by E1 and exp-046 come back within .0006.
 
 Deviation: the readouts' word-disjoint condition was replaced by noun-disjoint candidates on the long sets (see the top). `run_exp052.sh` ran the first version of `extract.py` (commit 5229592); its `lexical`, `coco` and `llm` stages are now `lists` and `feats`.
+
+## 200 random pairings (2026-12-23)
+
+The k-NN scores used 50 random pairings; the rest of the paper uses 200. `infra/runpod/run_exp052_perms.sh` scored `all` on the four sets and `disjoint` on the two short ones again with 200 (`--perms 200`, stored lists; two RTX PRO 4000 pods, about $0.55). The noun rules were not scored again. `perms.py` compares: 3,264 scores (19 LLMs, word-level representations with and without function words, Qwen3-Embedding-8B; six vision models; k = 10 and 100).
+
+- Uncalibrated scores and the first 50 permuted scores are identical, so only the subtracted mean moves.
+- Expected before the run, from the spread of the 50 permuted maxima: median shift .00001, at most .0004 (k = 10) or .0007 (k = 100). Observed: median .00001, largest .00014 and .00016; mean of the four vision models at most .00008.
+- 14 table entries change, each by one unit in the last printed digit; no p-value crosses .05; no number quoted in the text changes.
+
+`rows/` and `knn/` now hold the 200 pairings; the first runs are in `perms50/` (local) and in place on the volume, the new ones in `perms200/` on both.

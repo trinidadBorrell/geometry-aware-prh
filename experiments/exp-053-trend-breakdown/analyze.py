@@ -45,7 +45,7 @@ def scores() -> dict:
         S.setdefault((r["set"], "all", "cka", r["vision"], r["rep"]), r["raw"] - r["null"])
     for r in (r for d in PARTS for r in jl(OUT / d / "kn.jsonl")):
         S[r["set"], r["condition"], r["k"], r["vision"], r["rep"]] = r["raw"] - r["null"]
-    for f in (X52 / "rows").glob("*.jsonl"):  # k = 10 and 100 as reported in exp-052 (50 pairings)
+    for f in (X52 / "rows").glob("*.jsonl"):  # k = 10 and 100 as reported in exp-052 (200 pairings)
         for r in jl(f):
             S[r["set"], r["condition"], r["k"], r["vision"], r["rep"]] = r["raw"] - r["null"]
     return S
